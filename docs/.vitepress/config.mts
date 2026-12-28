@@ -60,6 +60,7 @@ export default defineConfig({
           { text: 'Endpoints', link: '/reference/endpoints' },
           { text: 'Architecture', link: '/reference/architecture' },
           { text: 'Design note: check-ins', link: '/reference/check-ins-design' },
+          { text: 'Design note: users', link: '/reference/users-design' },
         ],
       },
       {
