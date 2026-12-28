@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, executionStatuses, type Execution, type ExecutionStatus } from "../api";
 import { useAsync } from "../hooks";
 import { formatDateTime, relativeTime } from "../format";
+import { useSession } from "../session";
 import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, Spinner, inputClass } from "../ui";
 import { ExecutionDetail } from "./ExecutionDetail";
 
@@ -38,7 +39,10 @@ export function Executions() {
   const [params, setParams] = useSearchParams();
   const taskId = params.get("task_id") ?? "";
   const status = (params.get("status") ?? "") as ExecutionStatus | "";
-  const appId = params.get("application_id") ?? "";
+  const { user, appId: ownApp } = useSession();
+  // A user works in one application at a time; the operator can filter by one.
+  const appFilter = user ? "" : (params.get("application_id") ?? "");
+  const appId = user ? ownApp : appFilter;
   const range = (params.get("range") ?? "") as Range;
   const apps = useAsync(() => api.applications(), []);
   // The time window is fixed when the filters change, so paging stays consistent.
@@ -106,7 +110,7 @@ export function Executions() {
   }
 
   const taskName = taskId && items[0]?.task_id === taskId ? items[0].task_name : taskId;
-  const filtering = taskId !== "" || status !== "" || appId !== "" || range !== "";
+  const filtering = taskId !== "" || status !== "" || appFilter !== "" || range !== "";
 
   return (
     <>
@@ -150,11 +154,11 @@ export function Executions() {
             </option>
           ))}
         </select>
-        {apps.status === "ready" && apps.data.length > 1 && (
+        {!user && apps.status === "ready" && apps.data.length > 1 && (
           <select
             aria-label="Filter by application"
             className={`${inputClass} max-w-[220px] bg-surface`}
-            value={appId}
+            value={appFilter}
             onChange={(e) => setFilter("application_id", e.target.value)}
           >
             <option value="">All applications</option>

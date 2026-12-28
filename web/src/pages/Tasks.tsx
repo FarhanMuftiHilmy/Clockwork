@@ -2,13 +2,17 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type RunnerType, type Task } from "../api";
 import { formatDateTime, runnerSummary } from "../format";
+import { useSession } from "../session";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, PageHeader, Spinner, inputClass } from "../ui";
 
 type Filter = "all" | "enabled" | "disabled";
 
 export function Tasks() {
   const [params, setParams] = useSearchParams();
-  const appId = params.get("application_id") ?? "";
+  const { user, appId: ownApp, defaultAppId, canWrite } = useSession();
+  // A user works in one application at a time; the operator can filter by one.
+  const appFilter = user ? "" : (params.get("application_id") ?? "");
+  const appId = user ? ownApp : appFilter;
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -96,18 +100,27 @@ export function Tasks() {
     }
   }
 
-  const filtering = debounced !== "" || filter !== "all" || runner !== "" || appId !== "";
+  const filtering = debounced !== "" || filter !== "all" || runner !== "" || appFilter !== "";
+  const newTask = canWrite(defaultAppId) && (
+    <Link to="/tasks/new">
+      <Button variant="primary">+ New task</Button>
+    </Link>
+  );
 
   return (
     <>
       <PageHeader
         title="Tasks"
-        subtitle={appId ? <>Showing tasks owned by <span className="font-mono">{appId}</span></> : "Every automation Clockwork knows about."}
-        actions={
-          <Link to="/tasks/new">
-            <Button variant="primary">+ New task</Button>
-          </Link>
+        subtitle={
+          user ? (
+            "Every automation in this application."
+          ) : appFilter ? (
+            <>Showing tasks owned by <span className="font-mono">{appFilter}</span></>
+          ) : (
+            "Every automation Clockwork knows about."
+          )
         }
+        actions={newTask}
       />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -141,7 +154,7 @@ export function Tasks() {
           <option value="http">HTTP</option>
           <option value="shell">Shell</option>
         </select>
-        {appId && (
+        {appFilter && (
           <Button variant="ghost" onClick={() => setParams({})}>
             Clear application filter ×
           </Button>
@@ -160,14 +173,14 @@ export function Tasks() {
         {status !== "error" && !(status === "loading" && tasks.length === 0) && tasks.length === 0 && (
           <EmptyState
             title={filtering ? "No tasks match" : "No tasks yet"}
-            body={filtering ? "Try a different search or filter." : "Create an HTTP or shell task and give it a cron schedule."}
-            action={
-              !filtering && (
-                <Link to="/tasks/new">
-                  <Button variant="primary">+ New task</Button>
-                </Link>
-              )
+            body={
+              filtering
+                ? "Try a different search or filter."
+                : user
+                  ? "HTTP tasks with a cron schedule appear here."
+                  : "Create an HTTP or shell task and give it a cron schedule."
             }
+            action={!filtering && newTask}
           />
         )}
         {tasks.length > 0 && (
@@ -178,7 +191,7 @@ export function Tasks() {
                   <th className="px-4 py-2.5 font-medium">Task</th>
                   <th className="px-4 py-2.5 font-medium">Runner</th>
                   <th className="px-4 py-2.5 font-medium">Schedule</th>
-                  <th className="px-4 py-2.5 font-medium">Application</th>
+                  {!user && <th className="px-4 py-2.5 font-medium">Application</th>}
                   <th className="px-4 py-2.5 font-medium">Next run</th>
                   <th className="px-4 py-2.5 font-medium">State</th>
                   <th className="px-4 py-2.5" />
@@ -206,18 +219,22 @@ export function Tasks() {
                         <span className="text-xs text-fg-3">manual only</span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-fg-2">{t.application_id.replace(/^app_/, "")}</td>
+                    {!user && <td className="px-4 py-2.5 font-mono text-xs text-fg-2">{t.application_id.replace(/^app_/, "")}</td>}
                     <td className="px-4 py-2.5 font-mono text-xs text-fg-2">{formatDateTime(t.next_run_at)}</td>
                     <td className="px-4 py-2.5">
                       {t.enabled ? <Badge tone="ok">Active</Badge> : <Badge tone={t.schedule ? "warn" : "neutral"}>{t.schedule ? "Paused" : "Disabled"}</Badge>}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                      <Button variant="ghost" disabled={busyId === t.id} onClick={() => toggle(t)}>
-                        {t.enabled ? "Pause" : "Resume"}
-                      </Button>
-                      <Button variant="ghost" className="hover:text-danger" disabled={busyId === t.id} onClick={() => setToDelete(t)}>
-                        Delete
-                      </Button>
+                      {canWrite(t.application_id) && (
+                        <>
+                          <Button variant="ghost" disabled={busyId === t.id} onClick={() => toggle(t)}>
+                            {t.enabled ? "Pause" : "Resume"}
+                          </Button>
+                          <Button variant="ghost" className="hover:text-danger" disabled={busyId === t.id} onClick={() => setToDelete(t)}>
+                            Delete
+                          </Button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}

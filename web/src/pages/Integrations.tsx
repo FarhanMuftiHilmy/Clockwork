@@ -3,20 +3,28 @@ import { Link } from "react-router-dom";
 import { api, ApiError, DEFAULT_APP_ID, type ApiKey, type Application, type NewApiKey } from "../api";
 import { formatDateTime, relativeTime } from "../format";
 import { useAsync } from "../hooks";
+import { useSession } from "../session";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, Field, PageHeader, Spinner, inputClass } from "../ui";
 import { OneTimeSecret, Webhooks } from "./Webhooks";
 
 /** Applications that use Clockwork through the API, and their API keys. */
 export function Integrations() {
-  const apps = useAsync(() => api.applications(), []);
+  const { user, appId } = useSession();
+  // A user sees the application they work in; creating and removing applications is the operator's.
+  const apps = useAsync(() => api.applications().then((list) => (user ? list.filter((a) => a.id === appId) : list)), [appId]);
   const [creating, setCreating] = useState(false);
 
   return (
     <>
       <PageHeader
         title="Integrations"
-        subtitle="Applications that use Clockwork through the /api/v1 API. Each has its own API keys and only sees its own tasks and executions."
+        subtitle={
+          user
+            ? "Connect other services to this application: API keys to call Clockwork, and webhooks to hear from it."
+            : "Applications that use Clockwork through the /api/v1 API. Each has its own API keys and only sees its own tasks and executions."
+        }
         actions={
+          !user &&
           !creating && (
             <Button variant="primary" onClick={() => setCreating(true)}>
               + New application
@@ -36,7 +44,7 @@ export function Integrations() {
       {apps.status === "loading" && <Spinner />}
       {apps.status === "error" && <ErrorState error={apps.error} onRetry={apps.reload} />}
       {apps.status === "ready" &&
-        (apps.data.length <= 1 && !creating ? (
+        (!user && apps.data.length <= 1 && !creating ? (
           <Card>
             <EmptyState
               title="No applications yet"
@@ -115,6 +123,7 @@ function NewApplication({ onDone, onCancel }: { onDone: () => void; onCancel: ()
 
 function ApplicationCard({ app, onChange }: { app: Application; onChange: () => void }) {
   const isDefault = app.id === DEFAULT_APP_ID;
+  const { user, canWrite, canManage } = useSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -143,7 +152,8 @@ function ApplicationCard({ app, onChange }: { app: Application; onChange: () => 
         </span>
       }
       actions={
-        !isDefault && (
+        !isDefault &&
+        !user && (
           <div className="flex gap-1">
             <Button variant="ghost" disabled={busy} onClick={() => act(() => api.updateApplication(app.id, { enabled: !app.enabled }))}>
               {app.enabled ? "Disable" : "Enable"}
@@ -176,10 +186,12 @@ function ApplicationCard({ app, onChange }: { app: Application; onChange: () => 
         )}
         {isDefault ? (
           <p className="text-xs text-fg-3">Tasks created in this UI belong here. It is managed with the admin token and has no API keys.</p>
-        ) : (
+        ) : canManage(app.id) ? (
           <Keys appId={app.id} />
+        ) : (
+          <p className="text-xs text-fg-3">Only owners of an enabled application can see and change its API keys.</p>
         )}
-        <Webhooks appId={app.id} />
+        <Webhooks appId={app.id} canWrite={canWrite(app.id)} />
       </div>
       <ConfirmDialog
         open={confirmDelete}

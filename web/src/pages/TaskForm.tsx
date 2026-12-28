@@ -4,7 +4,8 @@ import { api, ApiError, DEFAULT_APP_ID, type HttpConfig, type Meta, type RunnerT
 import { formatDateTime, localTimezone, relativeTime } from "../format";
 import { useAsync } from "../hooks";
 import { formatLines, parseLines, parseStatusList } from "../kv";
-import { Badge, Button, Card, ConfirmDialog, ErrorState, Field, PageHeader, Spinner, inputClass } from "../ui";
+import { useSession } from "../session";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, Field, PageHeader, Spinner, inputClass } from "../ui";
 
 /** Flat, string-based form state; converted to/from the API shape at the edges. */
 interface FormState {
@@ -136,6 +137,13 @@ export function TaskForm() {
   const isNew = !id;
   const meta = useAsync<Meta>(() => api.meta(), []);
   const existing = useAsync<Task | null>(() => (id ? api.getTask(id) : Promise.resolve(null)), [id]);
+  const { user, appId, defaultAppId, canWrite, selectApp } = useSession();
+
+  // Opening a task by its address switches a user to the application it belongs to.
+  const taskApp = existing.status === "ready" ? existing.data?.application_id : undefined;
+  useEffect(() => {
+    if (user && taskApp && taskApp !== appId) selectApp(taskApp);
+  }, [user, taskApp, appId, selectApp]);
 
   if (meta.status === "loading" || existing.status === "loading") return <Spinner />;
   if (meta.status === "error") return <ErrorState error={meta.error} onRetry={meta.reload} />;
@@ -146,6 +154,9 @@ export function TaskForm() {
         <ErrorState error={existing.error} onRetry={existing.reload} />
       </>
     );
+  }
+  if (isNew && !canWrite(defaultAppId)) {
+    return <EmptyState title="You cannot create tasks here" body="Your role in this application only lets you look, or the application is disabled." />;
   }
   return <Editor key={id ?? "new"} task={existing.data} meta={meta.data} isNew={isNew} />;
 }
@@ -158,7 +169,9 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<Task | null>(task);
   // Which application a new task belongs to. Existing tasks cannot move between applications.
-  const [appId, setAppId] = useState(DEFAULT_APP_ID);
+  const { user, defaultAppId, canWrite } = useSession();
+  const [appId, setAppId] = useState(defaultAppId);
+  const readOnly = !canWrite(task?.application_id ?? defaultAppId);
   const apps = useAsync(() => api.applications(), []);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -259,22 +272,28 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
           <>
             {!isNew && saved && (
               <>
-                <Button type="button" variant="ghost" className="hover:text-danger" onClick={() => setConfirmDelete(true)}>
-                  Delete
-                </Button>
+                {!readOnly && (
+                  <Button type="button" variant="ghost" className="hover:text-danger" onClick={() => setConfirmDelete(true)}>
+                    Delete
+                  </Button>
+                )}
                 <Link to={`/executions?task_id=${encodeURIComponent(saved.id)}`}>
                   <Button type="button" variant="ghost">
                     History
                   </Button>
                 </Link>
-                <Button type="button" onClick={runNow} disabled={running} title="Queue a run now, even if the task is paused">
-                  {running ? "Queuing…" : "Run now"}
-                </Button>
+                {!readOnly && (
+                  <Button type="button" onClick={runNow} disabled={running} title="Queue a run now, even if the task is paused">
+                    {running ? "Queuing…" : "Run now"}
+                  </Button>
+                )}
               </>
             )}
-            <Button type="submit" variant="primary" disabled={saving || shellBlocked}>
-              {saving ? "Saving…" : isNew ? "Create task" : "Save changes"}
-            </Button>
+            {!readOnly && (
+              <Button type="submit" variant="primary" disabled={saving || shellBlocked}>
+                {saving ? "Saving…" : isNew ? "Create task" : "Save changes"}
+              </Button>
+            )}
           </>
         }
       />
@@ -293,8 +312,9 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
         </p>
       )}
 
+      <fieldset disabled={readOnly} className="contents">
       <Section title="Basics">
-        {isNew && apps.status === "ready" && apps.data.length > 1 && (
+        {isNew && !user && apps.status === "ready" && apps.data.length > 1 && (
           <Field label="Application" hint="The task belongs to this application, and its API keys can see and run it." error={err("application_id")}>
             <select className={inputClass} value={appId} onChange={(e) => setAppId(e.target.value)}>
               {apps.data.map((a) => (
@@ -306,7 +326,7 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
             </select>
           </Field>
         )}
-        {!isNew && saved && saved.application_id !== DEFAULT_APP_ID && (
+        {!isNew && !user && saved && saved.application_id !== DEFAULT_APP_ID && (
           <p className="text-xs text-fg-3">
             Belongs to application <span className="font-mono">{saved.application_id}</span>. Its HTTP requests may only reach public addresses unless the server allows more.
           </p>
@@ -327,7 +347,7 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
         <Field label="Type" error={err("runner.type")}>
           <select className={inputClass} value={f.runnerType} onChange={(e) => set("runnerType", e.target.value as RunnerType)}>
             <option value="http">HTTP request</option>
-            <option value="shell">Shell command{meta.shell_enabled ? "" : " (disabled on this server)"}</option>
+            {(!user || f.runnerType === "shell") && <option value="shell">Shell command{meta.shell_enabled ? "" : " (disabled on this server)"}</option>}
           </select>
         </Field>
 
@@ -429,6 +449,7 @@ function Editor({ task, meta, isNew }: { task: Task | null; meta: Meta; isNew: b
           </Field>
         </div>
       </Section>
+      </fieldset>
 
       <ConfirmDialog
         open={confirmDelete}

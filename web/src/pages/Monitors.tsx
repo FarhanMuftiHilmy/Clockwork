@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api, ApiError, DEFAULT_APP_ID, type Application, type Monitor, type MonitorState } from "../api";
 import { formatDateTime, formatDuration, localTimezone, relativeTime } from "../format";
 import { useAsync } from "../hooks";
+import { useSession } from "../session";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorState, Field, PageHeader, Spinner, inputClass } from "../ui";
 import { OneTimeSecret } from "./Webhooks";
 
@@ -24,7 +25,8 @@ export function scheduleSummary(m: Pick<Monitor, "cron" | "timezone" | "interval
 
 /** Jobs that run elsewhere (AI scheduled tasks, cron on other machines) and check in. */
 export function Monitors() {
-  const monitors = useAsync(() => api.listMonitors(), []);
+  const { user, appId, defaultAppId, canWrite } = useSession();
+  const monitors = useAsync(() => api.listMonitors(appId), [appId]);
   const apps = useAsync(() => api.applications(), []);
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<{ label: string; url: string } | null>(null);
@@ -36,7 +38,8 @@ export function Monitors() {
         title="Monitors"
         subtitle="Jobs that run outside Clockwork, such as ChatGPT or Claude scheduled tasks and cron on other machines. Each one calls its check-in URL when it runs; Clockwork alerts when a check-in is late or reports a failure."
         actions={
-          !creating && (
+          !creating &&
+          canWrite(defaultAppId) && (
             <Button variant="primary" onClick={() => setCreating(true)}>
               + New monitor
             </Button>
@@ -46,7 +49,7 @@ export function Monitors() {
       {secret && <CheckInUrl label={secret.label} url={secret.url} onDismiss={() => setSecret(null)} />}
       {creating && (
         <NewMonitor
-          apps={apps.status === "ready" ? apps.data : []}
+          apps={!user && apps.status === "ready" ? apps.data : []}
           onCreated={(m) => {
             setCreating(false);
             setSecret({ label: `Check-in URL for ${m.name}.`, url: m.check_in_url ?? "" });
@@ -63,9 +66,11 @@ export function Monitors() {
             title="No monitors yet"
             body="Create a monitor for a job that runs somewhere else. You get a secret URL; the job calls it when it finishes, and Clockwork tells you when it does not."
             action={
-              <Button variant="primary" onClick={() => setCreating(true)}>
-                + New monitor
-              </Button>
+              canWrite(defaultAppId) && (
+                <Button variant="primary" onClick={() => setCreating(true)}>
+                  + New monitor
+                </Button>
+              )
             }
           />
         </Card>
@@ -101,7 +106,7 @@ function CheckInUrl({ label, url, onDismiss }: { label: string; url: string; onD
 }
 
 function NewMonitor({ apps, onCreated, onCancel }: { apps: Application[]; onCreated: (m: Monitor) => void; onCancel: () => void }) {
-  const [appId, setAppId] = useState(DEFAULT_APP_ID);
+  const [appId, setAppId] = useState(useSession().defaultAppId);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [kind, setKind] = useState<"cron" | "interval">("cron");
@@ -206,6 +211,7 @@ function NewMonitor({ apps, onCreated, onCancel }: { apps: Application[]; onCrea
 }
 
 function MonitorCard({ monitor: m, appName, onChange, onRotated }: { monitor: Monitor; appName: string; onChange: () => void; onRotated: (m: Monitor) => void }) {
+  const write = useSession().canWrite(m.application_id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
@@ -259,15 +265,19 @@ function MonitorCard({ monitor: m, appName, onChange, onRotated }: { monitor: Mo
         <Button variant="ghost" onClick={() => setShowHistory((s) => !s)}>
           {showHistory ? "Hide check-ins" : "Check-ins"}
         </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => act(() => api.updateMonitor(m.id, { enabled: !m.enabled }).then(onChange))}>
-          {m.enabled ? "Pause" : "Resume"}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => setConfirm("rotate")}>
-          New URL
-        </Button>
-        <Button variant="ghost" className="hover:text-danger" disabled={busy} onClick={() => setConfirm("delete")}>
-          Delete
-        </Button>
+        {write && (
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => act(() => api.updateMonitor(m.id, { enabled: !m.enabled }).then(onChange))}>
+              {m.enabled ? "Pause" : "Resume"}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirm("rotate")}>
+              New URL
+            </Button>
+            <Button variant="ghost" className="hover:text-danger" disabled={busy} onClick={() => setConfirm("delete")}>
+              Delete
+            </Button>
+          </>
+        )}
       </div>
       {showHistory && <History monitorId={m.id} />}
       <ConfirmDialog

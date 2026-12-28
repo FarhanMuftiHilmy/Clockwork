@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { api, type Application, type Execution, type ExecutionStats, type Monitor, type Task } from "../api";
 import { useAsync } from "../hooks";
 import { formatDateTime, formatDuration, relativeTime } from "../format";
+import { useSession } from "../session";
 import { Button, Card, EmptyState, ErrorState, PageHeader, Spinner } from "../ui";
 
 interface DashboardData {
@@ -13,13 +14,14 @@ interface DashboardData {
   monitors: Monitor[];
 }
 
-async function load(): Promise<DashboardData> {
+/** Loads one application's data, or everything for the operator (appId ""). */
+async function load(appId: string): Promise<DashboardData> {
   const [page, apps, stats, failed, monitors] = await Promise.all([
-    api.listTasks({ limit: 200 }),
+    api.listTasks({ application_id: appId, limit: 200 }),
     api.applications(),
-    api.stats("24h"),
-    api.listExecutions({ status: "failed", limit: 5 }),
-    api.listMonitors(),
+    api.stats("24h", appId),
+    api.listExecutions({ application_id: appId, status: "failed", limit: 5 }),
+    api.listMonitors(appId),
   ]);
   return { tasks: page.tasks, truncated: !!page.next_cursor, apps, stats: stats.executions, failures: failed.executions, monitors };
 }
@@ -35,17 +37,20 @@ function Stat({ label, value, meta }: { label: string; value: string | number; m
 }
 
 export function Dashboard() {
-  const state = useAsync(load, []);
+  const { user, appId, defaultAppId, canWrite } = useSession();
+  const state = useAsync(() => load(appId), [appId]);
 
   return (
     <>
       <PageHeader
         title="Dashboard"
-        subtitle="Everything Clockwork is running, at a glance."
+        subtitle={user ? "What this application is running, at a glance." : "Everything Clockwork is running, at a glance."}
         actions={
-          <Link to="/tasks/new">
-            <Button variant="primary">+ New task</Button>
-          </Link>
+          canWrite(defaultAppId) && (
+            <Link to="/tasks/new">
+              <Button variant="primary">+ New task</Button>
+            </Link>
+          )
         }
       />
       {state.status === "loading" && <Spinner />}
@@ -56,6 +61,7 @@ export function Dashboard() {
 }
 
 function Body({ data }: { data: DashboardData }) {
+  const { user, defaultAppId, canWrite } = useSession();
   const { tasks, apps, truncated, stats, failures, monitors } = data;
   const alerting = monitors.filter((m) => m.enabled && (m.state === "late" || m.state === "failed"));
   const failed24h = stats.by_status.failed ?? 0;
@@ -98,9 +104,11 @@ function Body({ data }: { data: DashboardData }) {
               title="Nothing scheduled"
               body="Tasks with a cron schedule appear here with their next run time."
               action={
-                <Link to="/tasks/new">
-                  <Button>Create a scheduled task</Button>
-                </Link>
+                canWrite(defaultAppId) && (
+                  <Link to="/tasks/new">
+                    <Button>Create a scheduled task</Button>
+                  </Link>
+                )
               }
             />
           ) : (
@@ -145,7 +153,7 @@ function Body({ data }: { data: DashboardData }) {
             </ul>
           )}
         </Card>
-        <Card title="Tasks by application">
+        <Card title={user ? "Your applications" : "Tasks by application"}>
           <ul>
             {apps.map((a) => (
               <li key={a.id} className="flex items-center gap-3 border-t border-line px-4 py-3">

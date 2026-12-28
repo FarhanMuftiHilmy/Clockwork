@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getToken } from "./api";
 
 export type AsyncState<T> =
   | { status: "loading" }
@@ -35,11 +34,11 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): AsyncState
   return { ...state, reload };
 }
 
-/** Tracks whether an admin token is stored; updates when it changes. */
-export function useToken(): string {
-  const [token, set] = useState(getToken);
+/** Counts sign-ins and sign-outs, here and in other tabs, so the app can ask again who is signed in. */
+export function useAuthVersion(): number {
+  const [version, setVersion] = useState(0);
   useEffect(() => {
-    const update = () => set(getToken());
+    const update = () => setVersion((v) => v + 1);
     window.addEventListener("clockwork:auth", update);
     window.addEventListener("storage", update);
     return () => {
@@ -47,5 +46,5 @@ export function useToken(): string {
       window.removeEventListener("storage", update);
     };
   }, []);
-  return token;
+  return version;
 }

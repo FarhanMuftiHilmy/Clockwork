@@ -173,11 +173,68 @@ export interface CheckIn {
   created_at: string;
 }
 
+export type Role = "owner" | "editor" | "viewer";
+export type UserStatus = "pending" | "active" | "rejected" | "disabled";
+export type ProviderName = "google" | "github";
+export type SignupMode = "approval" | "invite" | "open";
+
+/** A person who signed in with Google or GitHub. */
+export interface User {
+  id: string;
+  provider: ProviderName;
+  email: string;
+  name: string;
+  status: UserStatus;
+  created_at: string;
+  updated_at: string;
+  last_login_at: string | null;
+}
+
+/** The signed-in user's role in one application. */
+export interface Membership {
+  application_id: string;
+  application_name: string;
+  application_enabled: boolean;
+  role: Role;
+}
+
+export interface Member {
+  user_id: string;
+  name: string;
+  email: string;
+  provider: ProviderName;
+  role: Role;
+  created_at: string;
+}
+
+export interface Invitation {
+  id: string;
+  application_id: string | null; // null: to Clockwork, with a personal application
+  role: Role | null;
+  invited_by: string | null; // null: the operator
+  created_at: string;
+  expires_at: string;
+}
+
+/** Returned once, when an invitation is created. */
+export interface NewInvitation extends Invitation {
+  token: string;
+  url?: string;
+}
+
+export interface AuthProviders {
+  providers: ProviderName[];
+  signup: SignupMode;
+}
+
 export interface Meta {
   version: string;
   shell_enabled: boolean;
   runners: RunnerType[];
-  principal: { type: "admin" } | { type: "application"; application_id: string; application_name: string };
+  principal:
+    | { type: "admin" }
+    | { type: "application"; application_id: string; application_name: string }
+    | { type: "user"; user: User; memberships: Membership[] };
   /** Admin only: days of finished history kept (CLOCKWORK_RETENTION); null = forever. */
   retention_days?: number | null;
 }
@@ -287,11 +344,23 @@ export function setToken(token: string): void {
   } catch {
     /* storage unavailable: token lives only for this page load */
   }
+  authChanged();
+}
+
+/** Tells the app that who is signed in may have changed, so it asks the server again. */
+export function authChanged(): void {
   window.dispatchEvent(new Event("clockwork:auth"));
 }
 
+/**
+ * Calls the API as the operator when an admin token is stored, and otherwise as
+ * the user of the session cookie. The server ignores the cookie when it gets an
+ * Authorization header, so the header must be left out without a token.
+ */
 async function request<T>(method: string, path: string, body?: unknown, tokenOverride?: string): Promise<T> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${tokenOverride ?? getToken()}` };
+  const token = tokenOverride ?? getToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   let res: Response;
@@ -306,9 +375,13 @@ async function request<T>(method: string, path: string, body?: unknown, tokenOve
   }
 
   if (res.status === 401) {
-    // A stored token that stops working signs the user out; a candidate token being verified does not.
-    if (tokenOverride === undefined) setToken("");
-    throw new ApiError(401, "unauthorized", "Your admin token was rejected.");
+    // A stored token that stops working signs the operator out; a candidate token being verified does not.
+    if (tokenOverride === undefined) {
+      if (token) {
+        if (token === getToken()) setToken("");
+      } else if (path !== "/meta") authChanged(); // the session ended; /meta is how the app finds out
+    }
+    throw new ApiError(401, "unauthorized", token ? "Your admin token was rejected." : "Your session has ended. Sign in again.");
   }
   if (res.status === 204) return undefined as T;
 
@@ -320,7 +393,32 @@ async function request<T>(method: string, path: string, body?: unknown, tokenOve
   return data as T;
 }
 
+const app = (id: string) => `/applications/${encodeURIComponent(id)}`;
+const user = (id: string) => `/users/${encodeURIComponent(id)}`;
+
 export const api = {
+  authProviders: () => request<AuthProviders>("GET", "/auth/providers"),
+  /** Begins a sign-in; the browser then goes to the returned URL. */
+  startSignIn: (provider: ProviderName, invitation?: string) =>
+    request<{ url: string }>("POST", `/auth/${provider}/start`, invitation ? { invitation } : {}).then((r) => r.url),
+  logout: () => request<void>("POST", "/auth/logout"),
+  acceptInvitation: (token: string) => request<void>("POST", "/invitations/accept", { token }),
+  listUsers: (status?: UserStatus) => request<{ users: User[] }>("GET", `/users${query({ status })}`).then((r) => r.users),
+  approveUser: (id: string) => request<User>("POST", `${user(id)}/approve`),
+  rejectUser: (id: string) => request<User>("POST", `${user(id)}/reject`),
+  setUserEnabled: (id: string, enabled: boolean) => request<User>("PATCH", user(id), { enabled }),
+  deleteUser: (id: string) => request<void>("DELETE", user(id)),
+  listMembers: (appId: string) => request<{ members: Member[] }>("GET", `${app(appId)}/members`).then((r) => r.members),
+  setMemberRole: (appId: string, userId: string, role: Role) =>
+    request<void>("PATCH", `${app(appId)}/members/${encodeURIComponent(userId)}`, { role }),
+  removeMember: (appId: string, userId: string) => request<void>("DELETE", `${app(appId)}/members/${encodeURIComponent(userId)}`),
+  /** Invitations to one application, or without appId those to Clockwork itself (operator only). */
+  listInvitations: (appId?: string) =>
+    request<{ invitations: Invitation[] }>("GET", `${appId ? app(appId) : ""}/invitations`).then((r) => r.invitations),
+  inviteToApplication: (appId: string, role: Role) => request<NewInvitation>("POST", `${app(appId)}/invitations`, { role }),
+  inviteUser: () => request<NewInvitation>("POST", "/invitations"),
+  revokeInvitation: (id: string, appId?: string) =>
+    request<void>("DELETE", `${appId ? app(appId) : ""}/invitations/${encodeURIComponent(id)}`),
   meta: () => request<Meta>("GET", "/meta"),
   /** Checks a candidate token without storing it. */
   verifyToken: (token: string) => request<Meta>("GET", "/meta", undefined, token),
@@ -368,5 +466,6 @@ export const api = {
   listExecutions: (
     params: { task_id?: string; status?: ExecutionStatus | ""; application_id?: string; since?: string; until?: string; cursor?: string; limit?: number } = {},
   ) => request<ExecutionPage>("GET", `/executions${query(params)}`),
-  stats: (window: StatsWindow = "24h") => request<{ window: StatsWindow; executions: ExecutionStats }>("GET", `/stats?window=${window}`),
+  stats: (window: StatsWindow = "24h", appId?: string) =>
+    request<{ window: StatsWindow; executions: ExecutionStats }>("GET", `/stats${query({ window, application_id: appId })}`),
 };

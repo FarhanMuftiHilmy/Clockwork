@@ -30,7 +30,7 @@ export function OneTimeSecret({ label, value, onDismiss }: { label: string; valu
 }
 
 /** An application's webhook endpoints. */
-export function Webhooks({ appId }: { appId: string }) {
+export function Webhooks({ appId, canWrite = true }: { appId: string; canWrite?: boolean }) {
   const hooks = useAsync(() => api.listWebhooks(appId), [appId]);
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<{ label: string; value: string } | null>(null);
@@ -39,7 +39,7 @@ export function Webhooks({ appId }: { appId: string }) {
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <span className="flex-1 font-mono text-[10px] uppercase tracking-wide text-fg-3">Webhooks</span>
-        {!creating && (
+        {canWrite && !creating && (
           <Button variant="ghost" onClick={() => setCreating(true)}>
             + Add endpoint
           </Button>
@@ -60,11 +60,11 @@ export function Webhooks({ appId }: { appId: string }) {
       {hooks.status === "loading" && <Spinner label="Loading webhooks…" />}
       {hooks.status === "error" && <ErrorState error={hooks.error} onRetry={hooks.reload} />}
       {hooks.status === "ready" && hooks.data.length === 0 && !creating && (
-        <p className="text-xs text-fg-3">No endpoints. Add one to be notified when this application's runs start, succeed or fail.</p>
+        <p className="text-xs text-fg-3">No endpoints. {canWrite ? "Add one to be notified when this application's runs start, succeed or fail." : ""}</p>
       )}
       {hooks.status === "ready" &&
         hooks.data.map((e) => (
-          <EndpointRow key={e.id} endpoint={e} onChange={hooks.reload} onSecret={(v) => setSecret({ label: `New signing secret for ${e.url}.`, value: v })} />
+          <EndpointRow key={e.id} endpoint={e} canWrite={canWrite} onChange={hooks.reload} onSecret={(v) => setSecret({ label: `New signing secret for ${e.url}.`, value: v })} />
         ))}
     </div>
   );
@@ -131,7 +131,7 @@ function NewEndpoint({ appId, onCreated, onCancel }: { appId: string; onCreated:
   );
 }
 
-function EndpointRow({ endpoint: e, onChange, onSecret }: { endpoint: WebhookEndpoint; onChange: () => void; onSecret: (s: string) => void }) {
+function EndpointRow({ endpoint: e, canWrite, onChange, onSecret }: { endpoint: WebhookEndpoint; canWrite: boolean; onChange: () => void; onSecret: (s: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showLog, setShowLog] = useState(false);
@@ -159,38 +159,44 @@ function EndpointRow({ endpoint: e, onChange, onSecret }: { endpoint: WebhookEnd
         <span className="text-xs text-fg-3">{e.events.length === 0 ? "all events" : e.events.join(", ")}</span>
       </div>
       <div className="flex flex-wrap gap-1 border-t border-line px-2 py-1">
-        <Button
-          variant="ghost"
-          disabled={busy}
-          onClick={() =>
-            act(async () => {
-              await api.testWebhook(e.id);
-              setShowLog(true);
-              setLogNonce((n) => n + 1);
-            })
-          }
-        >
-          Send test
-        </Button>
+        {canWrite && (
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() =>
+              act(async () => {
+                await api.testWebhook(e.id);
+                setShowLog(true);
+                setLogNonce((n) => n + 1);
+              })
+            }
+          >
+            Send test
+          </Button>
+        )}
         <Button variant="ghost" onClick={() => setShowLog((s) => !s)}>
           {showLog ? "Hide deliveries" : "Deliveries"}
         </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => act(() => api.updateWebhook(e.id, { enabled: !e.enabled }).then(onChange))}>
-          {e.enabled ? "Pause" : "Resume"}
-        </Button>
-        <Button variant="ghost" disabled={busy} onClick={() => setConfirm("rotate")}>
-          Rotate secret
-        </Button>
-        <Button variant="ghost" className="hover:text-danger" disabled={busy} onClick={() => setConfirm("delete")}>
-          Delete
-        </Button>
+        {canWrite && (
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => act(() => api.updateWebhook(e.id, { enabled: !e.enabled }).then(onChange))}>
+              {e.enabled ? "Pause" : "Resume"}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirm("rotate")}>
+              Rotate secret
+            </Button>
+            <Button variant="ghost" className="hover:text-danger" disabled={busy} onClick={() => setConfirm("delete")}>
+              Delete
+            </Button>
+          </>
+        )}
         {error && (
           <span role="alert" className="self-center text-xs text-danger">
             {error}
           </span>
         )}
       </div>
-      {showLog && <Deliveries endpointId={e.id} nonce={logNonce} />}
+      {showLog && <Deliveries endpointId={e.id} nonce={logNonce} canWrite={canWrite} />}
       <ConfirmDialog
         open={confirm === "delete"}
         title="Delete this endpoint?"
@@ -215,7 +221,7 @@ function EndpointRow({ endpoint: e, onChange, onSecret }: { endpoint: WebhookEnd
 
 const deliveryTone = { pending: "info", delivered: "ok", failed: "danger" } as const;
 
-function Deliveries({ endpointId, nonce }: { endpointId: string; nonce: number }) {
+function Deliveries({ endpointId, nonce, canWrite }: { endpointId: string; nonce: number; canWrite: boolean }) {
   const log = useAsync(() => api.listDeliveries(endpointId), [endpointId, nonce]);
   const [error, setError] = useState("");
 
@@ -252,7 +258,7 @@ function Deliveries({ endpointId, nonce }: { endpointId: string; nonce: number }
                 <span className="text-fg-3">next try {formatDateTime(d.next_attempt_at)}</span>
               )}
               <span className="flex-1" />
-              {d.status !== "pending" && (
+              {canWrite && d.status !== "pending" && (
                 <Button variant="ghost" onClick={() => redeliver(d)}>
                   Redeliver
                 </Button>
