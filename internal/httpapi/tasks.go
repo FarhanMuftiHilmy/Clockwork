@@ -24,13 +24,14 @@ var shellForbidden = &tasks.ValidationError{Fields: map[string]string{"runner.ty
 
 func (h *taskHandlers) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	scope, ok := listScope(w, r)
+	if !ok {
+		return
+	}
 	p := tasks.ListParams{
-		ApplicationID: q.Get("application_id"),
+		ApplicationID: scope.filter(),
 		Query:         q.Get("q"),
 		Cursor:        q.Get("cursor"),
-	}
-	if app := principal(r).AppID(); app != "" {
-		p.ApplicationID = app // an application only ever lists its own tasks
 	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -69,16 +70,14 @@ func (h *taskHandlers) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if p := principal(r); !p.Admin {
-		if in.ApplicationID != "" && in.ApplicationID != p.App.ID {
-			h.fail(w, r, &tasks.ValidationError{Fields: map[string]string{"application_id": "an application can only create tasks for itself; omit this field"}})
-			return
-		}
-		if in.Runner.Type == tasks.RunnerShell {
-			h.fail(w, r, shellForbidden)
-			return
-		}
-		in.ApplicationID = p.App.ID
+	appID, ok := createScope(w, r, in.ApplicationID, "tasks")
+	if !ok {
+		return
+	}
+	in.ApplicationID = appID
+	if !principal(r).Admin && in.Runner.Type == tasks.RunnerShell {
+		h.fail(w, r, shellForbidden)
+		return
 	}
 	t, err := h.svc.Create(r.Context(), in)
 	if err != nil {
@@ -89,11 +88,11 @@ func (h *taskHandlers) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, t)
 }
 
-// owned loads a task and checks the caller may see it. A task of another
+// allowed loads a task and checks the caller may do a to it. A task of another
 // application is reported as not found, so its existence does not leak.
-func (h *taskHandlers) owned(w http.ResponseWriter, r *http.Request) (tasks.Task, bool) {
+func (h *taskHandlers) allowed(w http.ResponseWriter, r *http.Request, a Action) (tasks.Task, bool) {
 	t, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).owns(t.ApplicationID) {
+	if err == nil && !principal(r).can(a, t.ApplicationID) {
 		err = tasks.ErrNotFound
 	}
 	if err != nil {
@@ -104,7 +103,7 @@ func (h *taskHandlers) owned(w http.ResponseWriter, r *http.Request) (tasks.Task
 }
 
 func (h *taskHandlers) get(w http.ResponseWriter, r *http.Request) {
-	if t, ok := h.owned(w, r); ok {
+	if t, ok := h.allowed(w, r, Read); ok {
 		writeJSON(w, http.StatusOK, t)
 	}
 }
@@ -114,7 +113,7 @@ func (h *taskHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	t, ok := h.owned(w, r)
+	t, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}
@@ -132,7 +131,7 @@ func (h *taskHandlers) update(w http.ResponseWriter, r *http.Request) {
 
 func (h *taskHandlers) setEnabled(enabled bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		t, ok := h.owned(w, r)
+		t, ok := h.allowed(w, r, Write)
 		if !ok {
 			return
 		}
@@ -146,7 +145,7 @@ func (h *taskHandlers) setEnabled(enabled bool) http.HandlerFunc {
 }
 
 func (h *taskHandlers) delete(w http.ResponseWriter, r *http.Request) {
-	t, ok := h.owned(w, r)
+	t, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}

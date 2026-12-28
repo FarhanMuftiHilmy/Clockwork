@@ -20,10 +20,11 @@ type executionHandlers struct {
 
 func (h *executionHandlers) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p := executions.ListParams{ApplicationID: q.Get("application_id"), TaskID: q.Get("task_id"), Status: q.Get("status"), Cursor: q.Get("cursor")}
-	if app := principal(r).AppID(); app != "" {
-		p.ApplicationID = app // an application only ever lists its own executions
+	scope, ok := listScope(w, r)
+	if !ok {
+		return
 	}
+	p := executions.ListParams{ApplicationID: scope.filter(), TaskID: q.Get("task_id"), Status: q.Get("status"), Cursor: q.Get("cursor")}
 	for name, dst := range map[string]**time.Time{"since": &p.Since, "until": &p.Until} {
 		if v := q.Get(name); v != "" {
 			t, err := time.Parse(time.RFC3339, v)
@@ -68,11 +69,11 @@ func (h *executionHandlers) stats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameter", "window must be one of 1h, 24h, 7d, 30d", nil)
 		return
 	}
-	appID := r.URL.Query().Get("application_id")
-	if app := principal(r).AppID(); app != "" {
-		appID = app
+	scope, ok := listScope(w, r)
+	if !ok {
+		return
 	}
-	st, err := h.svc.Stats(r.Context(), appID, d)
+	st, err := h.svc.Stats(r.Context(), scope.filter(), d)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -82,7 +83,7 @@ func (h *executionHandlers) stats(w http.ResponseWriter, r *http.Request) {
 
 func (h *executionHandlers) get(w http.ResponseWriter, r *http.Request) {
 	e, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).owns(e.ApplicationID) {
+	if err == nil && !principal(r).can(Read, e.ApplicationID) {
 		err = executions.ErrNotFound // other applications' executions do not exist for this caller
 	}
 	if err != nil {
@@ -101,7 +102,7 @@ func (h *executionHandlers) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_header", msg, nil)
 		return
 	}
-	t, ok := h.tasks.owned(w, r)
+	t, ok := h.tasks.allowed(w, r, Write)
 	if !ok {
 		return
 	}

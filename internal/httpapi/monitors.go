@@ -11,7 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/farhan-hilmy/clockwork/internal/monitors"
-	"github.com/farhan-hilmy/clockwork/internal/tasks"
 )
 
 // monitorHandlers manage monitors of jobs that run elsewhere, and accept their
@@ -22,11 +21,11 @@ type monitorHandlers struct {
 }
 
 func (h *monitorHandlers) list(w http.ResponseWriter, r *http.Request) {
-	appID := r.URL.Query().Get("application_id")
-	if p := principal(r); !p.Admin {
-		appID = p.App.ID
+	scope, ok := listScope(w, r)
+	if !ok {
+		return
 	}
-	list, err := h.svc.List(r.Context(), appID)
+	list, err := h.svc.List(r.Context(), scope.filter())
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -40,15 +39,11 @@ func (h *monitorHandlers) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	if p := principal(r); !p.Admin {
-		if in.ApplicationID != "" && in.ApplicationID != p.App.ID {
-			h.fail(w, r, &monitors.ValidationError{Fields: map[string]string{"application_id": "an application can only create monitors for itself; omit this field"}})
-			return
-		}
-		in.ApplicationID = p.App.ID
-	} else if in.ApplicationID == "" {
-		in.ApplicationID = tasks.DefaultApplicationID
+	appID, ok := createScope(w, r, in.ApplicationID, "monitors")
+	if !ok {
+		return
 	}
+	in.ApplicationID = appID
 	m, err := h.svc.Create(r.Context(), in)
 	if err != nil {
 		h.fail(w, r, err)
@@ -59,10 +54,10 @@ func (h *monitorHandlers) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
-// owned loads a monitor the caller may see; others answer 404.
-func (h *monitorHandlers) owned(w http.ResponseWriter, r *http.Request) (monitors.Monitor, bool) {
+// allowed loads a monitor the caller may do a to; others answer 404.
+func (h *monitorHandlers) allowed(w http.ResponseWriter, r *http.Request, a Action) (monitors.Monitor, bool) {
 	m, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).owns(m.ApplicationID) {
+	if err == nil && !principal(r).can(a, m.ApplicationID) {
 		err = monitors.ErrNotFound
 	}
 	if err != nil {
@@ -73,7 +68,7 @@ func (h *monitorHandlers) owned(w http.ResponseWriter, r *http.Request) (monitor
 }
 
 func (h *monitorHandlers) get(w http.ResponseWriter, r *http.Request) {
-	if m, ok := h.owned(w, r); ok {
+	if m, ok := h.allowed(w, r, Read); ok {
 		writeJSON(w, http.StatusOK, m)
 	}
 }
@@ -83,7 +78,7 @@ func (h *monitorHandlers) update(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	m, ok := h.owned(w, r)
+	m, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}
@@ -96,7 +91,7 @@ func (h *monitorHandlers) update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *monitorHandlers) delete(w http.ResponseWriter, r *http.Request) {
-	m, ok := h.owned(w, r)
+	m, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}
@@ -108,7 +103,7 @@ func (h *monitorHandlers) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *monitorHandlers) rotateToken(w http.ResponseWriter, r *http.Request) {
-	m, ok := h.owned(w, r)
+	m, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}
@@ -127,7 +122,7 @@ func (h *monitorHandlers) checkIn(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	m, ok := h.owned(w, r)
+	m, ok := h.allowed(w, r, Write)
 	if !ok {
 		return
 	}
@@ -140,7 +135,7 @@ func (h *monitorHandlers) checkIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *monitorHandlers) checkIns(w http.ResponseWriter, r *http.Request) {
-	m, ok := h.owned(w, r)
+	m, ok := h.allowed(w, r, Read)
 	if !ok {
 		return
 	}
