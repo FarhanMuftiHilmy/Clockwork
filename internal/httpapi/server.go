@@ -18,6 +18,7 @@ import (
 	"github.com/farhan-hilmy/clockwork/internal/metrics"
 	"github.com/farhan-hilmy/clockwork/internal/monitors"
 	"github.com/farhan-hilmy/clockwork/internal/tasks"
+	"github.com/farhan-hilmy/clockwork/internal/users"
 	"github.com/farhan-hilmy/clockwork/internal/webhooks"
 )
 
@@ -34,6 +35,7 @@ type Deps struct {
 	Monitors   *monitors.Service
 	Retention  time.Duration // how long finished history is kept; 0 = forever (shown to the admin in /meta)
 	Apps       *apps.Service
+	Users      *users.Service // nil: only bearer tokens are accepted
 	DB         Pinger
 	AdminToken string
 	WebDir     string // directory with the built UI; empty disables UI serving
@@ -72,11 +74,14 @@ func NewRouter(d Deps) http.Handler {
 	})
 	r.Method(http.MethodGet, "/metrics", metricsEndpoint(d.Metrics, d.MetricsToken))
 
+	auth := &authenticator{adminToken: []byte(d.AdminToken), apps: d.Apps, users: d.Users, cookie: sessionCookie,
+		csrf: http.NewCrossOriginProtection(), log: d.Logger}
 	h := &taskHandlers{svc: d.Tasks, log: d.Logger}
 	eh := &executionHandlers{svc: d.Executions, tasks: h}
 	ah := &applicationHandlers{svc: d.Apps, tasks: h}
 	wh := &webhookHandlers{svc: d.Webhooks, tasks: h}
 	mh := &monitorHandlers{svc: d.Monitors, tasks: h}
+	uh := &userHandlers{svc: d.Users, apps: d.Apps, tasks: h}
 	r.Route("/api/v1", func(api chi.Router) {
 		// The API description is public: it holds no data, and tools fetch it without credentials.
 		api.Get("/openapi.json", serveOpenAPI)
@@ -92,12 +97,16 @@ func NewRouter(d Deps) http.Handler {
 		}
 
 		api.Group(func(api chi.Router) {
-			api.Use(authenticate(d.AdminToken, d.Apps, d.Logger))
+			api.Use(auth.middleware)
+			// A user waiting for approval can call these two and nothing else.
+			api.Post("/auth/logout", auth.logout)
 			api.Get("/meta", func(w http.ResponseWriter, req *http.Request) {
 				p := principal(req)
 				shell := d.Tasks.ShellEnabled() && p.Admin // applications can never use shell
 				who := map[string]any{"type": "admin"}
-				if !p.Admin {
+				if p.isUser() {
+					who = map[string]any{"type": "user", "user": p.User, "memberships": p.Memberships}
+				} else if !p.Admin {
 					who = map[string]any{"type": "application", "application_id": p.App.ID, "application_name": p.App.Name}
 				}
 				meta := map[string]any{
@@ -116,6 +125,10 @@ func NewRouter(d Deps) http.Handler {
 				}
 				writeJSON(w, http.StatusOK, meta)
 			})
+		})
+
+		api.Group(func(api chi.Router) {
+			api.Use(auth.middleware, activeOnly)
 			api.Get("/tasks", h.list)
 			api.Post("/tasks", h.create)
 			api.Get("/tasks/{id}", h.get)
@@ -147,15 +160,27 @@ func NewRouter(d Deps) http.Handler {
 			api.Post("/monitors/{id}/check-ins", mh.checkIn)
 
 			api.Group(func(api chi.Router) {
-				api.Use(adminOnly)
+				api.Use(noAPIKeys)
 				api.Get("/applications", ah.list)
-				api.Post("/applications", ah.create)
 				api.Get("/applications/{id}", ah.get)
-				api.Patch("/applications/{id}", ah.update)
-				api.Delete("/applications/{id}", ah.delete)
 				api.Get("/applications/{id}/keys", ah.listKeys)
 				api.Post("/applications/{id}/keys", ah.createKey)
 				api.Delete("/applications/{id}/keys/{keyID}", ah.revokeKey)
+				api.Get("/applications/{id}/members", uh.members)
+				api.Patch("/applications/{id}/members/{userID}", uh.setRole)
+				api.Delete("/applications/{id}/members/{userID}", uh.removeMember)
+			})
+
+			api.Group(func(api chi.Router) {
+				api.Use(adminOnly)
+				api.Post("/applications", ah.create)
+				api.Patch("/applications/{id}", ah.update)
+				api.Delete("/applications/{id}", ah.delete)
+				api.Get("/users", uh.list)
+				api.Post("/users/{id}/approve", uh.approve)
+				api.Post("/users/{id}/reject", uh.reject)
+				api.Patch("/users/{id}", uh.update)
+				api.Delete("/users/{id}", uh.delete)
 			})
 		})
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {

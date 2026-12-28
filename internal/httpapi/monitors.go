@@ -39,7 +39,7 @@ func (h *monitorHandlers) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	appID, ok := createScope(w, r, in.ApplicationID, "monitors")
+	appID, ok := createScope(w, r, in.ApplicationID)
 	if !ok {
 		return
 	}
@@ -57,8 +57,8 @@ func (h *monitorHandlers) create(w http.ResponseWriter, r *http.Request) {
 // allowed loads a monitor the caller may do a to; others answer 404.
 func (h *monitorHandlers) allowed(w http.ResponseWriter, r *http.Request, a Action) (monitors.Monitor, bool) {
 	m, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).can(a, m.ApplicationID) {
-		err = monitors.ErrNotFound
+	if err == nil {
+		err = principal(r).access(a, m.ApplicationID, monitors.ErrNotFound)
 	}
 	if err != nil {
 		h.fail(w, r, err)

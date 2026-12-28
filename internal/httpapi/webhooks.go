@@ -36,7 +36,7 @@ func (h *webhookHandlers) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	appID, ok := createScope(w, r, in.ApplicationID, "webhooks")
+	appID, ok := createScope(w, r, in.ApplicationID)
 	if !ok {
 		return
 	}
@@ -54,8 +54,8 @@ func (h *webhookHandlers) create(w http.ResponseWriter, r *http.Request) {
 // allowed loads an endpoint the caller may do a to; others answer 404.
 func (h *webhookHandlers) allowed(w http.ResponseWriter, r *http.Request, a Action) (webhooks.Endpoint, bool) {
 	e, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).can(a, e.ApplicationID) {
-		err = webhooks.ErrNotFound
+	if err == nil {
+		err = principal(r).access(a, e.ApplicationID, webhooks.ErrNotFound)
 	}
 	if err != nil {
 		h.fail(w, r, err)

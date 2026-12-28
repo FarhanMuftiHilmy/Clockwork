@@ -12,6 +12,7 @@ import (
 	"github.com/farhan-hilmy/clockwork/internal/monitors"
 	"github.com/farhan-hilmy/clockwork/internal/store"
 	"github.com/farhan-hilmy/clockwork/internal/tasks"
+	"github.com/farhan-hilmy/clockwork/internal/users"
 	"github.com/farhan-hilmy/clockwork/internal/webhooks"
 )
 
@@ -36,7 +37,7 @@ func newPostgresServerWithLog(t *testing.T, log *slog.Logger) *httptest.Server {
 	if err := store.Migrate(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `TRUNCATE executions, tasks, app_credentials, webhook_endpoints, monitors CASCADE;
+	if _, err := pool.Exec(t.Context(), `TRUNCATE users, invitations, executions, tasks, app_credentials, webhook_endpoints, monitors CASCADE;
 		DELETE FROM applications WHERE id <> 'app_clockwork'`); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +47,7 @@ func newPostgresServerWithLog(t *testing.T, log *slog.Logger) *httptest.Server {
 		Apps:       apps.NewService(apps.NewPostgresRepository(pool), nil),
 		Webhooks:   webhooks.NewService(pool, nil),
 		Monitors:   monitors.NewService(pool, monitors.Options{MaxPerApplication: 3, PublicURL: "https://clockwork.example.com"}),
+		Users:      users.NewService(pool, users.Options{}),
 		DB:         pool, AdminToken: token,
 		Logger: log,
 	}))

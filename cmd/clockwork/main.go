@@ -28,6 +28,7 @@ import (
 	"github.com/farhan-hilmy/clockwork/internal/scheduler"
 	"github.com/farhan-hilmy/clockwork/internal/store"
 	"github.com/farhan-hilmy/clockwork/internal/tasks"
+	"github.com/farhan-hilmy/clockwork/internal/users"
 	"github.com/farhan-hilmy/clockwork/internal/webhooks"
 )
 
@@ -130,6 +131,8 @@ func run() error {
 		Logger:            logger,
 	})
 	background.Go(func() { monitorSvc.Run(ctx) })
+	userSvc := users.NewService(pool, users.Options{Metrics: m, Logger: logger})
+	background.Go(func() { userSvc.Run(ctx) })
 	defer func() {
 		stop() // also covers returning on an HTTP server error
 		background.Wait()
@@ -148,6 +151,7 @@ func run() error {
 			Monitors:     monitorSvc,
 			Retention:    cfg.Retention,
 			Apps:         apps.NewService(apps.NewPostgresRepository(pool), nil),
+			Users:        userSvc,
 			DB:           pool,
 			AdminToken:   cfg.AdminToken,
 			WebDir:       cfg.WebDir,

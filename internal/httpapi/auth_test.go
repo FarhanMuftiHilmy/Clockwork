@@ -7,7 +7,13 @@ import (
 	"testing"
 
 	"github.com/farhan-hilmy/clockwork/internal/apps"
+	"github.com/farhan-hilmy/clockwork/internal/users"
 )
+
+func member(role users.Role, appEnabled bool) Principal {
+	return Principal{User: users.User{ID: "usr_1", Status: users.Active},
+		Memberships: []users.Membership{{ApplicationID: "app_a", ApplicationEnabled: appEnabled, Role: role}}}
+}
 
 func TestPrincipalCan(t *testing.T) {
 	admin := Principal{Admin: true}
@@ -30,6 +36,18 @@ func TestPrincipalCan(t *testing.T) {
 		{"key and an unset action", key, 0, "app_a", false},
 		{"nobody reads", Principal{}, Read, "app_a", false},
 		{"nobody and an empty application", Principal{}, Read, "", false},
+		{"viewer reads", member(users.Viewer, true), Read, "app_a", true},
+		{"viewer writes", member(users.Viewer, true), Write, "app_a", false},
+		{"editor writes", member(users.Editor, true), Write, "app_a", true},
+		{"editor manages", member(users.Editor, true), Manage, "app_a", false},
+		{"owner manages", member(users.Owner, true), Manage, "app_a", true},
+		{"owner of another", member(users.Owner, true), Read, "app_b", false},
+		{"owner and an empty application", member(users.Owner, true), Read, "", false},
+		{"owner reads a disabled application", member(users.Owner, false), Read, "app_a", true},
+		{"owner writes a disabled application", member(users.Owner, false), Write, "app_a", false},
+		{"unknown role reads", member("boss", true), Read, "app_a", false},
+		{"a user who is not active", Principal{User: users.User{ID: "usr_1", Status: users.Pending},
+			Memberships: member(users.Owner, true).Memberships}, Read, "app_a", false},
 	} {
 		if got := tc.p.can(tc.a, tc.appID); got != tc.want {
 			t.Errorf("%s: can = %v, want %v", tc.name, got, tc.want)
@@ -58,6 +76,11 @@ func TestPrincipalScope(t *testing.T) {
 		{"key naming its own", key, Write, "app_a", Scope{appID: "app_a"}, nil},
 		{"key creates elsewhere", key, Write, "app_b", Scope{}, errOtherApplication},
 		{"key manages", key, Manage, "app_a", Scope{}, errNoScope},
+		{"user must name an application", member(users.Owner, true), Read, "", Scope{}, errNameApplication},
+		{"user creates without naming one", member(users.Owner, true), Write, "", Scope{}, errNameApplication},
+		{"user lists theirs", member(users.Viewer, true), Read, "app_a", Scope{appID: "app_a"}, nil},
+		{"user lists another", member(users.Owner, true), Read, "app_b", Scope{}, errHidden},
+		{"viewer creates", member(users.Viewer, true), Write, "app_a", Scope{}, errRole},
 		{"nobody lists", Principal{}, Read, "", Scope{}, errNoScope},
 		{"nobody lists one", Principal{}, Read, "app_a", Scope{}, errNoScope},
 		{"nobody creates", Principal{}, Write, "", Scope{}, errNoScope},
@@ -93,7 +116,7 @@ func TestNoPrincipalIsRefused(t *testing.T) {
 		t.Errorf("listScope: ok = %v, status = %d; want refused with 403", ok, w.Code)
 	}
 	w = httptest.NewRecorder()
-	if _, ok := createScope(w, r, "", "tasks"); ok || w.Code != http.StatusForbidden {
+	if _, ok := createScope(w, r, ""); ok || w.Code != http.StatusForbidden {
 		t.Errorf("createScope: ok = %v, status = %d; want refused with 403", ok, w.Code)
 	}
 }

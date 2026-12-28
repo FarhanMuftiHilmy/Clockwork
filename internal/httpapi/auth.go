@@ -11,13 +11,20 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/farhan-hilmy/clockwork/internal/apps"
+	"github.com/farhan-hilmy/clockwork/internal/users"
 )
 
-// Principal is who a request acts as: the operator (admin token) or one application (API key).
+// Principal is who a request acts as: the operator (admin token), one
+// application (API key), or a user signed in to the web UI (session cookie).
+// The zero Principal can do nothing.
 type Principal struct {
-	Admin bool
-	App   apps.Application // set when Admin is false
+	Admin       bool
+	App         apps.Application // set for an API key
+	User        users.User       // set for a signed-in user
+	Memberships []users.Membership
 }
+
+func (p Principal) isUser() bool { return p.User.ID != "" }
 
 // Action is what a caller wants to do to an application's resources.
 type Action int
@@ -26,19 +33,74 @@ type Action int
 const (
 	Read   Action = iota + 1 // see tasks, executions, monitors and webhooks
 	Write                    // create, change, run and delete them
-	Manage                   // the application's API keys
+	Manage                   // the application's API keys and members
 )
 
-// can reports whether the principal may do a to resources of appID. It denies
-// by default: the zero Principal can do nothing.
-func (p Principal) can(a Action, appID string) bool {
-	if p.Admin {
-		return true
+// Why a principal may not do something. errHidden must be reported as "not
+// found", so that another application's resources do not leak their existence.
+var (
+	errHidden           = errors.New("not found")
+	errRole             = errors.New("your role in this application does not allow this")
+	errAppDisabled      = errors.New("the application is disabled; its members can only read")
+	errNoScope          = errors.New("the caller has no access to any application")
+	errOtherApplication = errors.New("the caller is confined to another application")
+	errNameApplication  = errors.New("name the application")
+)
+
+// check says whether the principal may do a to resources of appID, and if not,
+// why. It denies by default.
+func (p Principal) check(a Action, appID string) error {
+	switch {
+	case p.Admin:
+		return nil
+	case p.isUser():
+		if p.User.Status != users.Active {
+			return errHidden
+		}
+		for _, m := range p.Memberships {
+			if appID != "" && m.ApplicationID == appID {
+				return checkMember(a, m)
+			}
+		}
+		return errHidden
+	case p.App.ID == "" || p.App.ID != appID:
+		return errHidden
+	case a == Read || a == Write:
+		return nil
 	}
-	if p.App.ID == "" || p.App.ID != appID {
-		return false
+	return errRole
+}
+
+func checkMember(a Action, m users.Membership) error {
+	var ok bool
+	switch m.Role {
+	case users.Owner:
+		ok = a == Read || a == Write || a == Manage
+	case users.Editor:
+		ok = a == Read || a == Write
+	case users.Viewer:
+		ok = a == Read
 	}
-	return a == Read || a == Write
+	switch {
+	case !ok:
+		return errRole
+	case a != Read && !m.ApplicationEnabled:
+		return errAppDisabled
+	}
+	return nil
+}
+
+// can is check without the reason.
+func (p Principal) can(a Action, appID string) bool { return p.check(a, appID) == nil }
+
+// access is check for a resource already loaded: a hidden one is reported as
+// notFound, the error its handler gives for one that does not exist.
+func (p Principal) access(a Action, appID string, notFound error) error {
+	err := p.check(a, appID)
+	if errors.Is(err, errHidden) {
+		return notFound
+	}
+	return err
 }
 
 // Scope is the application a list or create applies to, or all of them.
@@ -56,15 +118,10 @@ func (s Scope) filter() string {
 	return s.appID
 }
 
-var (
-	errNoScope          = errors.New("the caller has no access to any application")
-	errOtherApplication = errors.New("the caller is confined to another application")
-)
-
 // scope resolves the application a list (Read) or create (Write) applies to.
-// Only the admin can get every application, and only for reading. An API key
-// always gets its own: naming another is ignored when reading, as it always
-// has been, and an error when writing.
+// Only the admin can get every application, and only for reading. A user must
+// name one of theirs. An API key always gets its own: naming another is
+// ignored when reading, as it always has been, and an error when writing.
 func (p Principal) scope(a Action, requested string) (Scope, error) {
 	switch {
 	case p.Admin && requested != "":
@@ -73,6 +130,14 @@ func (p Principal) scope(a Action, requested string) (Scope, error) {
 		return Scope{all: true}, nil
 	case p.Admin:
 		return Scope{appID: apps.DefaultID}, nil
+	case p.isUser():
+		if requested == "" {
+			return Scope{}, errNameApplication
+		}
+		if err := p.check(a, requested); err != nil {
+			return Scope{}, err
+		}
+		return Scope{appID: requested}, nil
 	case !p.can(a, p.App.ID):
 		return Scope{}, errNoScope
 	case a != Read && requested != "" && requested != p.App.ID:
@@ -81,31 +146,42 @@ func (p Principal) scope(a Action, requested string) (Scope, error) {
 	return Scope{appID: p.App.ID}, nil
 }
 
+// writeDenied answers an access error. It returns false for any other error.
+func writeDenied(w http.ResponseWriter, err error) bool {
+	invalid := func(msg string) {
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "one or more fields are invalid", map[string]string{"application_id": msg})
+	}
+	switch {
+	case errors.Is(err, errHidden):
+		writeError(w, http.StatusNotFound, "not_found", apps.ErrNotFound.Error(), nil)
+	case errors.Is(err, errRole):
+		writeError(w, http.StatusForbidden, "insufficient_role", err.Error(), nil)
+	case errors.Is(err, errAppDisabled):
+		writeError(w, http.StatusForbidden, "application_disabled", err.Error(), nil)
+	case errors.Is(err, errNoScope):
+		writeError(w, http.StatusForbidden, "forbidden", err.Error(), nil)
+	case errors.Is(err, errNameApplication):
+		invalid("is required: name one of your applications")
+	case errors.Is(err, errOtherApplication):
+		invalid("an application can only create resources for itself; omit this field")
+	default:
+		return false
+	}
+	return true
+}
+
 // listScope resolves the application filter of a list request, from its
 // application_id parameter. When it returns false, it has answered.
 func listScope(w http.ResponseWriter, r *http.Request) (Scope, bool) {
 	s, err := principal(r).scope(Read, r.URL.Query().Get("application_id"))
-	if err != nil {
-		writeError(w, http.StatusForbidden, "forbidden", err.Error(), nil)
-		return Scope{}, false
-	}
-	return s, true
+	return s, !writeDenied(w, err)
 }
 
-// createScope resolves the application a new resource belongs to. kind names
-// the resource in the error, such as "tasks". When it returns false, it has answered.
-func createScope(w http.ResponseWriter, r *http.Request, requested, kind string) (string, bool) {
+// createScope resolves the application a new resource belongs to. When it
+// returns false, it has answered.
+func createScope(w http.ResponseWriter, r *http.Request, requested string) (string, bool) {
 	s, err := principal(r).scope(Write, requested)
-	switch {
-	case errors.Is(err, errOtherApplication):
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "one or more fields are invalid",
-			map[string]string{"application_id": "an application can only create " + kind + " for itself; omit this field"})
-		return "", false
-	case err != nil:
-		writeError(w, http.StatusForbidden, "forbidden", err.Error(), nil)
-		return "", false
-	}
-	return s.appID, true
+	return s.appID, !writeDenied(w, err)
 }
 
 type principalKey struct{}
@@ -115,42 +191,113 @@ func principal(r *http.Request) Principal {
 	return p
 }
 
-// authenticate accepts either the admin token or an application's API key as a
-// bearer token, and stores the resulting Principal in the request context.
-func authenticate(adminToken string, keys *apps.Service, log *slog.Logger) func(http.Handler) http.Handler {
-	want := []byte(adminToken)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			var p Principal
-			switch {
-			case !ok || got == "":
-				unauthorized(w)
-				return
-			case subtle.ConstantTimeCompare([]byte(got), want) == 1:
-				p = Principal{Admin: true}
-			case strings.HasPrefix(got, apps.KeyPrefix):
-				app, err := keys.Authenticate(r.Context(), got)
-				switch {
-				case errors.Is(err, apps.ErrUnauthorized):
-					unauthorized(w)
-					return
-				case errors.Is(err, apps.ErrAppDisabled):
-					writeError(w, http.StatusForbidden, "application_disabled", err.Error(), nil)
-					return
-				case err != nil:
-					log.Error("api key lookup failed", "err", err, "request_id", middleware.GetReqID(r.Context()))
-					writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
-					return
-				}
-				p = Principal{App: app}
-			default:
-				unauthorized(w)
+// The session cookie. Browsers accept the __Host- prefix only on a Secure
+// cookie for the whole host, so no other site or subdomain can plant one.
+const (
+	sessionCookie         = "__Host-clockwork_session"
+	insecureSessionCookie = "clockwork_session" // plain http://localhost, for development
+)
+
+// authenticator resolves the caller of a request.
+type authenticator struct {
+	adminToken []byte
+	apps       *apps.Service
+	users      *users.Service // nil: no one can sign in
+	cookie     string
+	csrf       *http.CrossOriginProtection
+	log        *slog.Logger
+}
+
+// middleware stores the request's Principal in its context, or refuses it.
+//
+// Only one credential counts. A request with an Authorization header is judged
+// by that header alone; a bad token never falls back to the session cookie.
+func (a *authenticator) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p Principal
+		var ok bool
+		if _, has := r.Header["Authorization"]; has {
+			p, ok = a.bearer(w, r)
+		} else {
+			p, ok = a.session(w, r)
+		}
+		if ok {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		}
+	})
+}
+
+// bearer accepts the admin token or an application's API key. When it returns
+// false, it has answered.
+func (a *authenticator) bearer(w http.ResponseWriter, r *http.Request) (Principal, bool) {
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	switch {
+	case !ok || got == "":
+		unauthorized(w)
+		return Principal{}, false
+	case subtle.ConstantTimeCompare([]byte(got), a.adminToken) == 1:
+		return Principal{Admin: true}, true
+	case !strings.HasPrefix(got, apps.KeyPrefix):
+		unauthorized(w)
+		return Principal{}, false
+	}
+	app, err := a.apps.Authenticate(r.Context(), got)
+	switch {
+	case errors.Is(err, apps.ErrUnauthorized):
+		unauthorized(w)
+	case errors.Is(err, apps.ErrAppDisabled):
+		writeError(w, http.StatusForbidden, "application_disabled", err.Error(), nil)
+	case err != nil:
+		a.failed(w, r, "api key lookup failed", err)
+	default:
+		return Principal{App: app}, true
+	}
+	return Principal{}, false
+}
+
+// session accepts a signed-in user's cookie. A browser sends cookies by
+// itself, so a request another site caused must be refused here.
+func (a *authenticator) session(w http.ResponseWriter, r *http.Request) (Principal, bool) {
+	c, err := r.Cookie(a.cookie)
+	if err != nil || a.users == nil {
+		unauthorized(w)
+		return Principal{}, false
+	}
+	if err := a.csrf.Check(r); err != nil {
+		writeError(w, http.StatusForbidden, "cross_origin", "requests from another site are refused", nil)
+		return Principal{}, false
+	}
+	u, ms, err := a.users.Authenticate(r.Context(), c.Value)
+	switch {
+	case errors.Is(err, users.ErrNoSession):
+		unauthorized(w)
+		return Principal{}, false
+	case err != nil:
+		a.failed(w, r, "session lookup failed", err)
+		return Principal{}, false
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	return Principal{User: u, Memberships: ms}, true
+}
+
+func (a *authenticator) failed(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	a.log.Error(msg, "err", err, "request_id", middleware.GetReqID(r.Context()))
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
+// logout ends the caller's session. For a bearer token there is nothing to end.
+func (a *authenticator) logout(w http.ResponseWriter, r *http.Request) {
+	if principal(r).isUser() {
+		if c, err := r.Cookie(a.cookie); err == nil {
+			if err := a.users.EndSession(r.Context(), c.Value); err != nil {
+				a.failed(w, r, "ending a session failed", err)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
-		})
+		}
+		http.SetCookie(w, &http.Cookie{Name: a.cookie, Path: "/", MaxAge: -1, HttpOnly: true,
+			Secure: a.cookie == sessionCookie, SameSite: http.SameSiteLaxMode})
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func unauthorized(w http.ResponseWriter) {
@@ -158,11 +305,31 @@ func unauthorized(w http.ResponseWriter) {
 	writeError(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required: the admin token or an application API key", nil)
 }
 
-// adminOnly rejects application API keys.
-func adminOnly(next http.Handler) http.Handler {
+// activeOnly rejects a signed-in user the operator has not approved.
+func activeOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !principal(r).Admin {
-			writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires the admin token", nil)
+		if p := principal(r); p.isUser() && p.User.Status != users.Active {
+			writeError(w, http.StatusForbidden, "account_pending", "your account is waiting for the operator's approval", nil)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// adminOnly rejects everyone but the operator.
+func adminOnly(next http.Handler) http.Handler {
+	return onlyIf(next, func(p Principal) bool { return p.Admin }, "this endpoint requires the admin token")
+}
+
+// noAPIKeys rejects application API keys. The handlers check users' roles.
+func noAPIKeys(next http.Handler) http.Handler {
+	return onlyIf(next, func(p Principal) bool { return p.Admin || p.isUser() }, "this endpoint is not available to API keys")
+}
+
+func onlyIf(next http.Handler, ok func(Principal) bool, msg string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ok(principal(r)) {
+			writeError(w, http.StatusForbidden, "forbidden", msg, nil)
 			return
 		}
 		next.ServeHTTP(w, r)

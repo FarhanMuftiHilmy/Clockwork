@@ -214,7 +214,7 @@ invitations (
   token_hash     bytea not null unique,
   application_id text references applications on delete cascade,  -- null: to Clockwork
   role           text,                     -- null when application_id is null
-  invited_by     text references users on delete set null,        -- null: the operator
+  invited_by     text references users on delete cascade,         -- null: the operator
   created_at, expires_at, used_at,
   used_by        text references users on delete set null,
   check (application_id <> 'app_clockwork')

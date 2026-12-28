@@ -114,7 +114,7 @@ func New(o Options) *Metrics {
 	m.retentionDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "retention_deleted_rows_total",
 		Help: "Rows the retention sweep deleted, by table (executions, webhook_deliveries, check_ins)."}, []string{"table"})
 	m.loopErrors = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "background_errors_total",
-		Help: "Failed passes of a background loop (scheduler, executor, recovery, dispatcher, retention, monitors). Any increase deserves a look at the logs."},
+		Help: "Failed passes of a background loop (scheduler, executor, recovery, dispatcher, retention, monitors, users). Any increase deserves a look at the logs."},
 		[]string{"loop"})
 
 	m.checkIns = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "check_ins_total",

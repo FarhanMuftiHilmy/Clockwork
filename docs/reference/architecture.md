@@ -40,6 +40,7 @@ One Go binary and one PostgreSQL database. There is no Redis, message broker or 
 | `retention` | Hourly sweep deleting finished executions, webhook deliveries and check-ins older than `CLOCKWORK_RETENTION`, in batches. | M9 |
 | `metrics` | Prometheus collectors. Components record events through an optional `*Metrics`; backlog gauges are read from the database at scrape time. | M11 |
 | `monitors` | Monitors of jobs that run elsewhere: check-ins by secret URL or API, deadlines from cron or interval, and a sweep that marks overdue monitors late and emits webhook events. | M13 |
+| `users` | People who sign in to the web UI: accounts and their approval, memberships of applications with a role, sessions, and an hourly sweep of expired ones. | M14 |
 | `mcpserver` (+ `cmd/clockwork-mcp`) | MCP server over stdio for AI agents: a client of `/api/v1` with one application key, never part of the server process. | M8 |
 
 These boundaries are enforced by direction of imports: `httpapi` → `tasks`/`apps`/… → `store`. Domain packages never import `httpapi`, and runners never import the scheduler.
@@ -56,6 +57,10 @@ These boundaries are enforced by direction of imports: `httpapi` → `tasks`/`ap
 | `webhook_deliveries` | The outbox: one row per (event, endpoint), carrying the payload, status, attempts, next attempt time and the last response. |
 | `monitors` | Jobs that run outside Clockwork: expected schedule (cron + timezone, or interval), grace, max runtime, state, `deadline_at`, and the SHA-256 hash of the check-in token. |
 | `check_ins` | One row per check-in: kind (start, success, fail), a plain-text message of at most 1 KiB, duration, and source (URL or API). |
+| `users` | People who sign in: identity provider and its stable identifier, name, email (display only), and status (pending, active, rejected, disabled). |
+| `memberships` | A user's role (owner, editor, viewer) in one application. `app_clockwork` cannot have members. |
+| `sessions` | Signed-in browsers: SHA-256 hash of the session cookie, last use and expiry. |
+| `invitations` | Invitation links: SHA-256 hash of the token, the application and role it gives, and its expiry. |
 
 IDs are prefixed ULIDs (`tsk_…`, `exe_…`, `app_…`). They sort by creation time, which makes cursor pagination simple.
 
@@ -113,8 +118,8 @@ Tasks without a schedule have no place to set the policy and use `forbid`.
 - `/healthz` (liveness) and `/readyz` (database reachable).
 - `/metrics`: Prometheus metrics, only with `CLOCKWORK_METRICS_TOKEN` set and only to bearers of that token ([Monitoring](../guide/monitoring)).
 - `/api/v1/...`: one versioned JSON API, used both by the web UI (admin token) and by external applications (per-application API keys).
-- **Authentication** resolves every request to a principal: the admin, or one application. API keys are `cwk_` plus 256 random bits. They are looked up by SHA-256 hash, which is enough for keys of that entropy. A revoked key, or a key of a deleted application, answers 401. A key of a disabled application answers 403.
-- **Ownership** is enforced in the HTTP layer, the only place that knows the principal. An application's lists are filtered to its own `application_id`. Single resources owned by another application answer 404 rather than 403, so their existence does not leak. Creates are forced into the caller's application. The `/applications` endpoints are admin-only. The domain packages stay principal-agnostic.
+- **Authentication** resolves every request to a principal: the admin, one application, or a signed-in user ([M14, in progress](./users-design)). A request with an `Authorization` header is judged by that header alone; only without one does the session cookie count, and then requests from another site are refused. API keys are `cwk_` plus 256 random bits. They are looked up by SHA-256 hash, which is enough for keys of that entropy. A revoked key, or a key of a deleted application, answers 401. A key of a disabled application answers 403.
+- **Ownership** is enforced in the HTTP layer, the only place that knows the principal. An application's lists are filtered to its own `application_id`. Single resources owned by another application answer 404 rather than 403, so their existence does not leak. Creates are forced into the caller's application. A user acts through their memberships: they name one of their applications in every list and create, a role that is too low answers 403, and other applications answer 404. `TestEveryRouteForEveryCaller` calls every documented route as every kind of caller. Creating and changing applications, and managing users, are admin-only. The domain packages stay principal-agnostic.
 - **Restrictions for applications:** no shell runner, whatever `CLOCKWORK_ENABLE_SHELL` says. Their HTTP tasks may only reach public addresses unless `CLOCKWORK_APP_HTTP_ALLOW_PRIVATE=true`. The executor decides this per execution, from the task's `application_id`.
 - **Idempotency:** `POST /tasks/{id}/run` accepts `Idempotency-Key`. The key is unique per application through `executions (application_id, idempotency_key)`. Concurrent requests with one key insert once; the others read that row and get `200 Idempotent-Replayed: true`. A key reused on another task answers 409. Retries the executor creates carry no key.
 - **Disabled applications:** their keys are refused and the scheduler skips their tasks. Due runs then wait, and when the application is re-enabled, each task's misfire policy applies.

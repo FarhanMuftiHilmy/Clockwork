@@ -70,7 +70,7 @@ func (h *taskHandlers) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	appID, ok := createScope(w, r, in.ApplicationID, "tasks")
+	appID, ok := createScope(w, r, in.ApplicationID)
 	if !ok {
 		return
 	}
@@ -92,8 +92,8 @@ func (h *taskHandlers) create(w http.ResponseWriter, r *http.Request) {
 // application is reported as not found, so its existence does not leak.
 func (h *taskHandlers) allowed(w http.ResponseWriter, r *http.Request, a Action) (tasks.Task, bool) {
 	t, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).can(a, t.ApplicationID) {
-		err = tasks.ErrNotFound
+	if err == nil {
+		err = principal(r).access(a, t.ApplicationID, tasks.ErrNotFound)
 	}
 	if err != nil {
 		h.fail(w, r, err)
@@ -174,7 +174,12 @@ func (h *taskHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// internal ends every handler's error mapping: access errors, which are common
+// to all of them, and otherwise a logged 500.
 func (h *taskHandlers) internal(w http.ResponseWriter, r *http.Request, err error) {
+	if writeDenied(w, err) {
+		return
+	}
 	h.log.Error("request failed", "err", err, "path", logPath(r.URL.Path), "request_id", middleware.GetReqID(r.Context()))
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 }

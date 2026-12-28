@@ -83,8 +83,9 @@ func (h *executionHandlers) stats(w http.ResponseWriter, r *http.Request) {
 
 func (h *executionHandlers) get(w http.ResponseWriter, r *http.Request) {
 	e, err := h.svc.Get(r.Context(), chi.URLParam(r, "id"))
-	if err == nil && !principal(r).can(Read, e.ApplicationID) {
-		err = executions.ErrNotFound // other applications' executions do not exist for this caller
+	if err == nil {
+		// Other applications' executions do not exist for this caller.
+		err = principal(r).access(Read, e.ApplicationID, executions.ErrNotFound)
 	}
 	if err != nil {
 		h.fail(w, r, err)

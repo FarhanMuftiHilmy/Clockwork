@@ -13,6 +13,9 @@
   "security": [
     {
       "bearer": []
+    },
+    {
+      "session": []
     }
   ],
   "tags": [
@@ -27,7 +30,7 @@
     },
     {
       "name": "applications",
-      "description": "Admin token only."
+      "description": "Members see their own applications, and owners manage the API keys. The rest needs the admin token. API keys cannot use these."
     },
     {
       "name": "monitors",
@@ -40,6 +43,18 @@
     {
       "name": "webhooks",
       "description": "Signed event notifications. An application manages its own endpoints; the admin manages anyone's."
+    },
+    {
+      "name": "members",
+      "description": "The users of an application and their roles."
+    },
+    {
+      "name": "users",
+      "description": "User accounts. Admin token only."
+    },
+    {
+      "name": "auth",
+      "description": "Sessions of users signed in to the web UI."
     }
   ],
   "paths": {
@@ -2459,6 +2474,387 @@
           }
         }
       }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign out",
+        "description": "Ends the session behind the caller's cookie. With a bearer token it does nothing.",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/applications/{id}/members": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ApplicationID"
+        }
+      ],
+      "get": {
+        "tags": [
+          "members"
+        ],
+        "summary": "List an application's members",
+        "description": "For its members and the admin.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "members"
+                  ],
+                  "properties": {
+                    "members": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Member"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/applications/{id}/members/{userID}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ApplicationID"
+        },
+        {
+          "name": "userID",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "examples": [
+              "usr_01jc7q4zp3"
+            ]
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "members"
+        ],
+        "summary": "Change a member's role",
+        "description": "For owners and the admin. Demoting the last owner answers 409 `last_owner`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role"
+                ],
+                "properties": {
+                  "role": {
+                    "$ref": "#/components/schemas/Role"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Changed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "members"
+        ],
+        "summary": "Remove a member",
+        "description": "For owners and the admin; any member may remove themselves. Removing the last owner answers 409 `last_owner`. API keys, webhook endpoints and check-in URLs the member knew keep working.",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "List users",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/UserStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "users"
+                  ],
+                  "properties": {
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/User"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/users/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "examples": [
+              "usr_01jc7q4zp3"
+            ]
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Disable or enable a user",
+        "description": "Disabling ends their sessions. Only active and disabled users can be changed this way; others answer 409.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Delete a user",
+        "description": "Deletes their sessions and memberships. Their applications stay.",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/users/{id}/approve": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "examples": [
+              "usr_01jc7q4zp3"
+            ]
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Approve a pending or rejected user",
+        "description": "Creates their personal application. Approving an active user changes nothing.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/users/{id}/reject": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "examples": [
+              "usr_01jc7q4zp3"
+            ]
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Reject a pending user",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2467,6 +2863,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "The admin token, or an application API key (cwk_...)"
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-clockwork_session",
+        "description": "A user signed in to the web UI. Ignored when an Authorization header is present. Lists and creates must name one of the user's applications in `application_id`."
       }
     },
     "parameters": {
@@ -2523,7 +2925,7 @@
         }
       },
       "Unauthorized": {
-        "description": "Missing, invalid or revoked token",
+        "description": "Missing, invalid or revoked token, or no valid session",
         "content": {
           "application/json": {
             "schema": {
@@ -2533,7 +2935,7 @@
         }
       },
       "Forbidden": {
-        "description": "Admin token required, or the application is disabled",
+        "description": "Admin token required (`forbidden`), the member's role is too low (`insufficient_role`), the account awaits approval (`account_pending`), the application is disabled (`application_disabled`), or a browser sent the request from another site (`cross_origin`)",
         "content": {
           "application/json": {
             "schema": {
@@ -2639,7 +3041,8 @@
                 "type": "string",
                 "enum": [
                   "admin",
-                  "application"
+                  "application",
+                  "user"
                 ]
               },
               "application_id": {
@@ -2647,6 +3050,16 @@
               },
               "application_name": {
                 "type": "string"
+              },
+              "user": {
+                "$ref": "#/components/schemas/User",
+                "description": "For a signed-in user. While `status` is `pending`, only this endpoint and signing out are available."
+              },
+              "memberships": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Membership"
+                }
               }
             }
           },
@@ -3124,6 +3537,10 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "The calling user's role. Absent for the admin."
           }
         }
       },
@@ -3805,6 +4222,104 @@
           },
           "next_cursor": {
             "type": "string"
+          }
+        }
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "editor",
+          "viewer"
+        ],
+        "description": "Viewers read, editors also write, owners also manage API keys and members."
+      },
+      "UserStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "active",
+          "rejected",
+          "disabled"
+        ]
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "google",
+              "github"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_login_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Membership": {
+        "type": "object",
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "application_name": {
+            "type": "string"
+          },
+          "application_enabled": {
+            "type": "boolean"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
           }
         }
       }
