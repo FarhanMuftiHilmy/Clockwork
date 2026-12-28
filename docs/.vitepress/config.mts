@@ -39,6 +39,7 @@ export default defineConfig({
           { text: 'Tasks and schedules', link: '/guide/tasks' },
           { text: 'Runs and retries', link: '/guide/runs' },
           { text: 'Applications and API keys', link: '/guide/applications' },
+          { text: 'Users and sign-in', link: '/guide/users' },
           { text: 'Webhooks', link: '/guide/webhooks' },
           { text: 'Check-ins (jobs elsewhere)', link: '/guide/check-ins' },
           { text: 'AI agents (MCP)', link: '/guide/mcp' },

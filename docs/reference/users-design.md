@@ -1,6 +1,6 @@
 # Design note: users (M14)
 
-Status: **accepted**, being built in M14. Linear: CLK-23. What was agreed is under [Decisions](#decisions).
+Status: **accepted and built** in M14, except the live test with real accounts, which is still to be done. Linear: CLK-23. What was agreed is under [Decisions](#decisions). The user guide is [Users and sign-in](../guide/users).
 
 ## Problem
 

@@ -4,10 +4,12 @@ Clockwork's REST API lives under `/api/v1`. The web UI uses the same API. Every 
 
 ## Authentication
 
-Every `/api/v1` request needs `Authorization: Bearer <token>`, except `openapi.json` and the [check-in URLs](../guide/check-ins). The token is either:
+Every `/api/v1` request needs `Authorization: Bearer <token>`, except `openapi.json`, the [check-in URLs](../guide/check-ins), the sign-in endpoints under `/auth`, and requests with a user's session. The token is either:
 
 - **the admin token** (`CLOCKWORK_ADMIN_TOKEN`): full access, used by the web UI and operators;
 - **an application API key** (`cwk_…`): access to that application's own tasks, executions, webhooks and monitors only. Anything else answers `404`. See [Applications and API keys](../guide/applications).
+
+In the web UI, a [signed-in user](../guide/users) has a session cookie instead. It counts only when the request has no `Authorization` header, and only from the UI's own address. A user names one of their applications with `application_id` in every list and create (`422` without it). A role that is too low answers `403 insufficient_role`, and an account waiting for approval `403 account_pending`. Services should use an API key, not a session.
 
 `GET /api/v1/meta` tells a caller who it is (`principal`), along with the server version and the available runners.
 
@@ -29,10 +31,18 @@ Every `/api/v1` request needs `Authorization: Bearer <token>`, except `openapi.j
 | `GET /api/v1/executions?task_id=&status=&application_id=&since=&until=&limit=&cursor=` | List executions, newest first. `since` and `until` are RFC 3339 times. |
 | `GET /api/v1/executions/{id}` | Get one execution. |
 | `GET /api/v1/stats?window=24h` | Runs by status, success rate, and average and p95 duration over `1h`, `24h`, `7d` or `30d`. |
-| `GET`, `POST /api/v1/applications` | List or register applications. Admin only. |
-| `GET`, `PATCH`, `DELETE /api/v1/applications/{id}` | Get, rename, describe, enable/disable or delete an application. Admin only. |
-| `GET`, `POST /api/v1/applications/{id}/keys` | List an application's API keys, or create one. Admin only. |
-| `DELETE /api/v1/applications/{id}/keys/{keyID}` | Revoke a key. Admin only. |
+| `GET /api/v1/auth/providers`, `POST /api/v1/auth/{provider}/start`, `GET /api/v1/auth/{provider}/callback` | Sign in with Google or GitHub. No auth. |
+| `POST /api/v1/auth/logout` | End the caller's session. |
+| `GET`, `POST /api/v1/applications` | List applications (a user gets their own), or register one (admin only). |
+| `GET`, `PATCH`, `DELETE /api/v1/applications/{id}` | Get, rename, describe, enable/disable or delete an application. Members can get it; the rest is admin only. |
+| `GET`, `POST /api/v1/applications/{id}/keys` | List an application's API keys, or create one. Admin and owners. |
+| `DELETE /api/v1/applications/{id}/keys/{keyID}` | Revoke a key. Admin and owners. |
+| `GET /api/v1/applications/{id}/members` | List members and their roles. Admin and members. |
+| `PATCH`, `DELETE /api/v1/applications/{id}/members/{userID}` | Change a member's role, or remove them. Admin and owners; anyone may remove themselves. |
+| `GET`, `POST /api/v1/applications/{id}/invitations`, `DELETE …/invitations/{invitationID}` | Invitation links to an application. Admin and owners. |
+| `POST /api/v1/invitations/accept` | Accept an invitation. Signed-in users only. |
+| `GET /api/v1/users`, `POST /api/v1/users/{id}/approve` and `/reject`, `PATCH`, `DELETE /api/v1/users/{id}` | Manage accounts. Admin only. |
+| `GET`, `POST /api/v1/invitations`, `DELETE /api/v1/invitations/{invitationID}` | Invitation links to Clockwork itself. Admin only. |
 | `GET`, `POST /api/v1/webhooks` | List or register webhook endpoints. The signing secret is returned once, on create. |
 | `GET`, `PATCH`, `DELETE /api/v1/webhooks/{id}` | Get, change (URL, events, enabled) or delete an endpoint. |
 | `POST /api/v1/webhooks/{id}/rotate-secret` | Replace the signing secret. |

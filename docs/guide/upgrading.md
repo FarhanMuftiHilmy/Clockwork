@@ -12,6 +12,8 @@ Database migrations run automatically at startup, inside a lock, so several inst
 | `00004_webhooks` | webhook endpoints and the delivery outbox |
 | `00005_retention_indexes` | indexes for the retention sweep |
 | `00006_running_by_application` | an index for the per-application running limit |
+| `00007_monitors` | monitors and check-ins |
+| `00008_users` | users, memberships, sessions and invitations |
 
 ## Upgrading past the 2026-11-18 security fixes
 

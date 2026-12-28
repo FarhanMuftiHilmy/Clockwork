@@ -1,6 +1,6 @@
 # Security review brief
 
-This page is for an external security reviewer. It describes what Clockwork is, who it trusts, what it claims to guarantee, where to look, and how to set up a test instance. Version under review: [v0.3.0](https://github.com/farhan-hilmy/Clockwork/releases/tag/v0.3.0).
+This page is for an external security reviewer. It describes what Clockwork is, who it trusts, what it claims to guarantee, where to look, and how to set up a test instance. Version under review: the first release after [v0.3.0](https://github.com/farhan-hilmy/Clockwork/releases/tag/v0.3.0), which adds check-ins and users. Until it is tagged, review `main`.
 
 ## What we are asking for
 
@@ -18,8 +18,9 @@ Clockwork is a self-hosted task scheduler. It runs HTTP requests and shell comma
 | Component | What it is |
 |---|---|
 | `clockwork` server | One Go binary: the REST API under `/api/v1`, the scheduler, the executor that runs tasks, the webhook dispatcher and the retention sweep. It also serves the built web UI. |
-| PostgreSQL | All state: tasks, executions, applications and key hashes, webhook endpoints, deliveries. Trusted. |
-| Web UI | A React single-page app, served by the server from the same origin. It keeps the admin token in `localStorage`. |
+| PostgreSQL | All state: tasks, executions, applications and key hashes, users and session hashes, webhook endpoints, deliveries, monitors. Trusted. |
+| Web UI | A React single-page app, served by the server from the same origin. It keeps the operator's admin token in `localStorage`; users have an `HttpOnly` session cookie. |
+| Google and GitHub | Optional sign-in providers. Trusted to say who someone is, and nothing more. |
 | `clockwork-mcp` | A separate binary that runs on an AI agent's machine, speaks MCP over stdio, and calls the REST API with one application's API key. |
 | Task targets | Any HTTP endpoint a task calls. Untrusted: their responses are stored and shown. |
 | Webhook receivers | Endpoints that receive signed events. Untrusted. |
@@ -32,17 +33,18 @@ Clockwork is a self-hosted task scheduler. It runs HTTP requests and shell comma
 |---|---|---|
 | **Operator** | The admin token (`CLOCKWORK_ADMIN_TOKEN`) | Everything: all applications, shell tasks (when enabled), private network targets. Equivalent to a shell on the host when shell tasks are enabled. |
 | **Application** | An API key (`cwk_…`), stored as a SHA-256 hash | Its own tasks, executions and webhook endpoints, and nothing else. Not trusted with the server's network position, the host, or other applications. |
+| **User** | A session cookie, after signing in with Google or GitHub | The applications they are a member of, as viewer, editor or owner. Before the operator's approval, nothing. Never the operator's powers. |
 | **AI agent** | An application key, through `clockwork-mcp` | The same as that application. Run output and error messages it reads are attacker-controllable, and the agent may be manipulated by them. |
 | **Task target or webhook receiver** | None | Nothing. It controls response bodies, headers, status codes, redirects, timing, TLS errors and DNS answers for its own names. |
 | **Network attacker** | None | Nothing. Clockwork itself does not terminate TLS: a reverse proxy is expected in front. |
 
-The most important boundary is **application vs. everything else**. An application is an outside party holding an API key. The main things it must never reach are other applications' data, the host, and the server's internal network.
+The most important boundary is **application vs. everything else**. An application is an outside party holding an API key, or a user with a role in it. The main things it must never reach are other applications' data, the host, and the server's internal network.
 
 ## What Clockwork claims
 
 Each property is something we believe holds and want tested. The tests that cover them are in the `security_test.go` files of each package.
 
-1. **Authentication.** Every `/api/v1` route except `GET /api/v1/openapi.json` needs the admin token or a valid, unrevoked key of an enabled application. `/healthz` and `/readyz` are public and reveal nothing beyond liveness. `/metrics` exists only when `CLOCKWORK_METRICS_TOKEN` is set, and then needs that token, which is refused everywhere else.
+1. **Authentication.** Every `/api/v1` route except `GET /api/v1/openapi.json`, the check-in URLs and the three sign-in endpoints under `/auth/` needs the admin token, a valid, unrevoked key of an enabled application, or a user's session. A request with an `Authorization` header is judged by that header alone. `/healthz` and `/readyz` are public and reveal nothing beyond liveness. `/metrics` exists only when `CLOCKWORK_METRICS_TOKEN` is set, and then needs that token, which is refused everywhere else.
 2. **Isolation between applications.** An application cannot read, change, run or delete another application's tasks, executions, webhook endpoints or deliveries, or learn that they exist: they answer `404`. This includes list filters, cursors, idempotency keys and statistics.
 3. **No shell for applications.** An application can never own, create, trigger or reschedule a shell task, even one the admin created under it. The executor refuses to run one at run time as well.
 4. **Applications reach only public addresses.** Application tasks and webhook endpoints cannot connect to loopback, private, link-local, CGNAT, multicast or other non-public addresses, including IPv4-mapped, 6to4, Teredo and NAT64 forms. The check runs on the resolved address at connect time, so DNS names and rebinding should not get around it. Proxy environment variables are ignored. (The operator can switch this off with `CLOCKWORK_APP_HTTP_ALLOW_PRIVATE=true`, which is out of scope.)
@@ -52,12 +54,18 @@ Each property is something we believe holds and want tested. The tests that cove
 8. **Webhooks are authentic.** Every delivery is signed with HMAC-SHA256 over `"<t>.<body>"`, keyed with the endpoint's secret, which is returned once. Receivers can reject replays by timestamp and deduplicate on the signed event `id`.
 9. **The web UI resists injection.** It is served with a strict Content-Security-Policy (`script-src 'self'`, no inline scripts, `frame-ancestors 'none'`). Task output and other untrusted text is rendered as text.
 10. **`clockwork-mcp` cannot act as the admin.** It refuses the admin token. It returns run output and error messages marked as untrusted (`output_untrusted`, `message_untrusted`). Its tool hints mark task creation and changes as open-world or destructive, so MCP clients ask the user. It has no delete tool.
+11. **Users stay within their roles.** A user reaches only applications they are a member of: others answer `404`, and a role that is too low answers `403`. An account waiting for approval can only read `/meta`, sign out and accept an invitation. No user can gain an operator's powers or membership of the default application. Removal and disabling take effect on the next request.
+12. **Signing in cannot be hijacked.** Accounts are matched on (provider, stable identifier), never on the email address. State, PKCE and the nonce bind a sign-in to the browser that started it. The final redirect never comes from the request. Session requests from other sites are refused.
+13. **Invitations admit one person.** A link works once, for 7 days, for one role in one application (or for one personal application, if the operator made it), and an owner's link stops working when they stop being an active owner.
 
 ## Where to look
 
 | Area | Code |
 |---|---|
 | Authentication and the `Principal` | `internal/httpapi/auth.go`, `internal/apps/apps.go` (`Authenticate`, key hashing) |
+| Roles and sessions | `internal/httpapi/auth.go` (`check`, `can`, `access`, `scope`, `session`), `internal/users/users.go` |
+| Signing in and invitations | `internal/httpapi/signin.go`, `internal/signin/`, `internal/users/signin.go` |
+| Which caller may use each route | `internal/httpapi/users_test.go` (`routeRules`) |
 | Ownership checks per resource | `internal/httpapi/tasks.go`, `executions.go`, `webhooks.go`, `applications.go` (the `owned` helpers and list filters) |
 | Validation, secret masking and restoring | `internal/tasks/runnerconfig.go`, `internal/tasks/service.go` |
 | Outbound HTTP: address checks, redirects, limits | `internal/runners/http.go` (`isPublic`, `denyPrivateAddr`, `CheckRedirect`) |
@@ -78,6 +86,7 @@ Each property is something we believe holds and want tested. The tests that cove
 4. **Can untrusted text become code** in the web UI, or instructions an AI agent follows despite the untrusted marking?
 5. **Can an application exhaust the server** despite the limits: memory, connections, goroutines, database rows or worker slots?
 6. **Is anything weak in authentication**, such as timing, key generation, revocation, or the disabled-application check?
+7. **Can a user get more than their role gives them**, through an invitation, a race between membership changes, a cross-site request, or by signing in as someone else?
 
 ## Known gaps and accepted risks
 
@@ -87,6 +96,8 @@ These are documented on the [Security](../guide/security) page. We know about th
 - **Secrets are stored in plain text** in Postgres: task secrets, and webhook signing secrets, which are needed to sign.
 - **Masking is name-based.** Secrets in a URL path, a request body, or under a name the rule does not recognise (such as `X-Sig`) are returned in plain text. The rule is deliberately broad; see [Secrets](../guide/tasks#secrets). Before 0.1.2 it missed a plain `key`.
 - **The admin token comparison** is constant-time only for tokens of the right length, so its length may be measurable.
+- **What a removed member copied keeps working**: API keys, webhook endpoints and check-in URLs belong to the application. The UI reminds the owner to review them.
+- **An owner's or operator's invitation link admits whoever opens it first.** It is not tied to an email address.
 - **`setsid`** lets a shell command escape the process-group cleanup. Shell tasks are admin-only.
 - **The admin token in `localStorage`** is readable by any script on the origin, which the CSP is meant to prevent.
 - **Delivery is at-least-once**, so a task or webhook can run twice.
@@ -104,7 +115,6 @@ Requires Docker with Compose v2, `curl` and `jq`.
 
 ```sh
 git clone https://github.com/farhan-hilmy/Clockwork.git && cd Clockwork
-git checkout v0.3.0
 cp .env.example .env
 # In .env: set CLOCKWORK_ADMIN_TOKEN and POSTGRES_PASSWORD (openssl rand -hex 32).
 # Optional, to test the shell boundary: CLOCKWORK_ENABLE_SHELL=true
@@ -131,6 +141,8 @@ curl -s $CW/api/v1/tasks -H "Authorization: Bearer $ALICE_KEY" -H "Content-Type:
 curl -s -X POST $CW/api/v1/tasks/<task id>/run -H "Authorization: Bearer $ALICE_KEY"
 curl -s "$CW/api/v1/executions?task_id=<task id>" -H "Authorization: Bearer $ALICE_KEY" | jq '.executions[0].error'
 ```
+
+To review sign-in, configure Google or GitHub as described in [Users and sign-in](../guide/users). To review roles without a provider, `internal/httpapi/users_test.go` shows how to create users and sessions directly in the database.
 
 Useful extras:
 

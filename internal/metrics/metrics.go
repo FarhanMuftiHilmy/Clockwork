@@ -65,6 +65,8 @@ type Metrics struct {
 
 	checkIns *prometheus.CounterVec
 
+	logins *prometheus.CounterVec
+
 	httpRequests *prometheus.CounterVec
 	httpDuration *prometheus.HistogramVec
 }
@@ -120,6 +122,10 @@ func New(o Options) *Metrics {
 	m.checkIns = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "check_ins_total",
 		Help: "Check-ins this instance accepted from monitored jobs, by kind (start, success, fail)."}, []string{"kind"})
 
+	m.logins = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "logins_total",
+		Help: "Finished sign-in attempts, by provider and result (ok, or why it failed: denied, expired, failed, refused, invite_only, invitation_invalid, too_many_pending)."},
+		[]string{"provider", "result"})
+
 	m.httpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "http_requests_total",
 		Help: "API requests served, by method, route pattern and status code."}, []string{"method", "route", "code"})
 	m.httpDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: ns, Name: "http_request_duration_seconds",
@@ -130,7 +136,7 @@ func New(o Options) *Metrics {
 	build.WithLabelValues(o.Version, runtime.Version()).Set(1)
 
 	for _, c := range []prometheus.Collector{m.execFinished, m.execDuration, m.execSkipped, m.busy, workers, m.leasesExpired,
-		m.enqueued, m.misfires, m.deliveries, m.deliveryDuration, m.retentionDeleted, m.loopErrors, m.checkIns,
+		m.enqueued, m.misfires, m.deliveries, m.deliveryDuration, m.retentionDeleted, m.loopErrors, m.checkIns, m.logins,
 		m.httpRequests, m.httpDuration, build,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})} {
 		f(c)
@@ -230,6 +236,14 @@ func (m *Metrics) CheckIn(kind string) {
 		return
 	}
 	m.checkIns.WithLabelValues(kind).Inc()
+}
+
+// Login records a sign-in that came back from a configured provider.
+func (m *Metrics) Login(provider, result string) {
+	if m == nil {
+		return
+	}
+	m.logins.WithLabelValues(provider, result).Inc()
 }
 
 // HTTPRequest records a served API request. route is the matched route

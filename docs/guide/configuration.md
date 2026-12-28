@@ -37,7 +37,7 @@ Compose also reads `POSTGRES_PASSWORD` (required) and `CLOCKWORK_PORT` (the host
 
 ## Sign-in
 
-Lets people other than the operator [sign in](../reference/users-design) with Google or GitHub. Without a client ID, the admin token is the only way into the UI.
+Lets people other than the operator [sign in](./users) with Google or GitHub. Without a client ID, the admin token is the only way into the UI.
 
 | Variable | Default | Description |
 |---|---|---|

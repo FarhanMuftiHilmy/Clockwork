@@ -86,8 +86,9 @@ Runs of an application that is at `CLOCKWORK_APP_MAX_RUNNING` wait on purpose, b
 |---|---|---|---|
 | `clockwork_database_up` | gauge | | 1 if this scrape could query the database. At 0, the DB gauges above are missing from the scrape. |
 | `clockwork_clock_skew_seconds` | gauge | | How far this instance's clock is ahead of the database's (negative when behind). Per instance: don't aggregate it. Keep it within 1 s when you [run several instances](./several-instances#keep-clocks-in-sync). |
-| `clockwork_background_errors_total` | counter | `loop` | Failed passes of `scheduler`, `executor`, `recovery`, `dispatcher`, `retention` or `monitors`. Any increase deserves a look at the logs. |
+| `clockwork_background_errors_total` | counter | `loop` | Failed passes of `scheduler`, `executor`, `recovery`, `dispatcher`, `retention`, `monitors` or `users`. Any increase deserves a look at the logs. |
 | `clockwork_retention_deleted_rows_total` | counter | `table` | Rows the [retention](./configuration#execution) sweep deleted. |
+| `clockwork_logins_total` | counter | `provider`, `result` | [Sign-ins](./users) that came back from Google or GitHub: `ok` (also for people still waiting for approval), or why they failed: `denied`, `expired`, `failed`, `refused`, `invite_only`, `invitation_invalid` or `too_many_pending`. A rise in `failed` means the provider or its client secret needs a look. |
 | `clockwork_http_requests_total` | counter | `method`, `route`, `code` | API requests. `route` is the route pattern, such as `/api/v1/tasks/{id}`, never the raw path. |
 | `clockwork_http_request_duration_seconds` | histogram | `method`, `route` | API request durations. |
 | `clockwork_db_pool_connections` | gauge | `state` | Database connections `acquired` and `idle`. |

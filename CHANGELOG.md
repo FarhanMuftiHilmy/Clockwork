@@ -14,10 +14,19 @@ All notable changes to Clockwork. The format follows [Keep a Changelog](https://
   - Metrics `clockwork_monitors{application,state}` and `clockwork_check_ins_total{kind}`.
   - Settings `CLOCKWORK_PUBLIC_URL` (the base of check-in URLs) and `CLOCKWORK_APP_MAX_MONITORS` (default 100).
   - The guide shows how to expose only the check-in path to the internet with a Cloudflare Tunnel or a reverse proxy.
+- Users: people sign in to the web UI with Google or GitHub, and see only the applications they are a member of. Off until you configure a provider. See [Users and sign-in](https://farhan-hilmy.github.io/Clockwork/guide/users).
+  - New people wait for the operator's approval by default. `CLOCKWORK_AUTH_SIGNUP` can require an invitation or let everyone in instead. Approval gives a person their own personal application.
+  - Roles per application: viewer, editor and owner. Owners invite people with a link and manage the application's API keys.
+  - **Members** and **Users** pages in the web UI, an application switcher, and a page for people waiting for approval.
+  - API: endpoints under `/api/v1/auth`, `/users`, `/invitations` and `/applications/{id}/members`.
+  - Settings `CLOCKWORK_UI_URL`, `CLOCKWORK_GOOGLE_CLIENT_ID`, `CLOCKWORK_GOOGLE_CLIENT_SECRET`, `CLOCKWORK_GITHUB_CLIENT_ID`, `CLOCKWORK_GITHUB_CLIENT_SECRET` and `CLOCKWORK_AUTH_SIGNUP`.
+  - Metric `clockwork_logins_total{provider,result}`.
+- Request logs say who made each call: `principal` (`admin`, `application` or `user`) with `application_id` or `user_id`.
 
 ### Upgrading
 
-- One database migration (`00007_monitors`), which only adds tables. It runs at startup. Older instances ignore the new tables, so a rolling upgrade is safe, but only upgraded instances detect late monitors.
+- Two database migrations (`00007_monitors` and `00008_users`), which only add tables. They run at startup. Older instances ignore the new tables, so a rolling upgrade is safe, but only upgraded instances detect late monitors and accept signed-in users. Configure a sign-in provider after every instance is upgraded.
+- Without a sign-in provider, signing in with the admin token and API keys work as before.
 - Webhook endpoints with an empty `events` list receive every event, so they start receiving `monitor.*` events once an application creates monitors. Receivers that don't switch on `type` should ignore types they don't know.
 - `CLOCKWORK_RETENTION` now also deletes check-ins older than the retention period.
 

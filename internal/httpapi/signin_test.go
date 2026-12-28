@@ -3,13 +3,16 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/farhan-hilmy/clockwork/internal/metrics"
 	"github.com/farhan-hilmy/clockwork/internal/signin"
 	"github.com/farhan-hilmy/clockwork/internal/users"
 )
@@ -230,6 +233,64 @@ func TestSignInOverHTTP(t *testing.T) {
 	}
 	if code, out := other.do(t, "POST", "/invitations/accept", `{"token":"`+tok+`"}`); code != 409 || errCode(out) != "invitation_invalid" {
 		t.Errorf("a used link: %d %v", code, out)
+	}
+}
+
+func TestSignInsAreCountedAndCallersLogged(t *testing.T) {
+	google := &stubProvider{id: signin.Identity{Provider: "google", Subject: "1", Email: "sam@example.com", Name: "Sam Secret"}}
+	logs := &syncBuffer{}
+	p := newPeople(t, func(d *Deps) {
+		d.SignIn = SignIn{UIURL: "http://localhost:8080", Signup: users.SignupApproval, Providers: map[string]signin.Provider{"google": google}}
+		d.Metrics, d.MetricsToken = metrics.New(metrics.Options{}), metricsToken
+		d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	})
+
+	b := newBrowser(t, p.srv)
+	b.back(t, "google", "code=good&state="+b.start(t, "google", `{}`))
+	b.back(t, "google", "code=good&state=wrong")
+	b.back(t, "nonsense", "code=good")
+	_, text := getMetrics(t, p.srv, metricsToken)
+	for _, want := range []string{`clockwork_logins_total{provider="google",result="ok"} 1`, `clockwork_logins_total{provider="google",result="expired"} 1`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("metrics lack %s", want)
+		}
+	}
+	if strings.Contains(text, `provider="nonsense"`) {
+		t.Error("an unknown provider became a label")
+	}
+
+	appID, key := newPgApp(t, p.srv, "billing")
+	_, out := b.do(t, "GET", "/meta", "")
+	userID := out["principal"].(map[string]any)["user"].(map[string]any)["id"].(string)
+	req(t, p.srv, "GET", "/api/v1/tasks", "", key, nil)
+	req(t, p.srv, "GET", "/api/v1/stats", "", "wrong", nil)
+	for path, want := range map[string]string{
+		"/api/v1/meta":  "principal=user user_id=" + userID,
+		"/api/v1/tasks": "principal=application application_id=" + appID,
+		"/api/v1/applications/" + appID + "/keys": "principal=admin",
+		"/api/v1/stats": "",
+	} {
+		// The line is written just after the answer is sent.
+		var line string
+		for range 100 {
+			for l := range strings.Lines(logs.String()) {
+				if strings.Contains(l, " path="+path+" ") {
+					line = strings.TrimSpace(l)
+				}
+			}
+			if line != "" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if line == "" || (want == "") == strings.Contains(line, "principal=") || !strings.HasSuffix(line, want) {
+			t.Errorf("%s logged %q, want it to end in %q", path, line, want)
+		}
+	}
+	for _, private := range []string{"sam@example.com", "Sam Secret", key} {
+		if strings.Contains(logs.String(), private) {
+			t.Errorf("the log contains %q", private)
+		}
 	}
 }
 

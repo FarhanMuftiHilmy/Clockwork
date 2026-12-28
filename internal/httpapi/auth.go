@@ -191,6 +191,23 @@ func principal(r *http.Request) Principal {
 	return p
 }
 
+// callerKey holds a *Principal that the request logger reads afterwards.
+type callerKey struct{}
+
+// logAttrs says who made a request: by ID only, never a name or an email
+// address. It is empty for a request nobody was authenticated for.
+func (p Principal) logAttrs() []any {
+	switch {
+	case p.Admin:
+		return []any{"principal", "admin"}
+	case p.isUser():
+		return []any{"principal", "user", "user_id", p.User.ID}
+	case p.App.ID != "":
+		return []any{"principal", "application", "application_id", p.App.ID}
+	}
+	return nil
+}
+
 // The session cookie. Browsers accept the __Host- prefix only on a Secure
 // cookie for the whole host, so no other site or subdomain can plant one.
 const (
@@ -222,6 +239,9 @@ func (a *authenticator) middleware(next http.Handler) http.Handler {
 			p, ok = a.session(w, r)
 		}
 		if ok {
+			if caller, has := r.Context().Value(callerKey{}).(*Principal); has {
+				*caller = p
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 		}
 	})

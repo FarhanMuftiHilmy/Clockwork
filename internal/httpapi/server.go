@@ -77,7 +77,7 @@ func NewRouter(d Deps) http.Handler {
 
 	auth := &authenticator{adminToken: []byte(d.AdminToken), apps: d.Apps, users: d.Users, cookie: d.SignIn.cookieName(sessionCookie),
 		csrf: d.SignIn.crossOrigin(), log: d.Logger}
-	sh := &signInHandlers{SignIn: d.SignIn, auth: auth}
+	sh := &signInHandlers{SignIn: d.SignIn, auth: auth, metrics: d.Metrics}
 	h := &taskHandlers{svc: d.Tasks, log: d.Logger}
 	eh := &executionHandlers{svc: d.Executions, tasks: h}
 	ah := &applicationHandlers{svc: d.Apps, tasks: h}
@@ -239,15 +239,18 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			next.ServeHTTP(ww, r)
+			// Authentication happens further in, and records here who called.
+			var caller Principal
+			next.ServeHTTP(ww, r.WithContext(context.WithValue(r.Context(), callerKey{}, &caller)))
 			if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/metrics" {
 				return
 			}
 			// The query string is not logged: it may carry secrets in future endpoints.
-			log.Info("http request",
+			attrs := []any{
 				"method", r.Method, "path", logPath(r.URL.Path), "status", ww.Status(),
 				"bytes", ww.BytesWritten(), "duration_ms", time.Since(start).Milliseconds(),
-				"request_id", middleware.GetReqID(r.Context()))
+				"request_id", middleware.GetReqID(r.Context())}
+			log.Info("http request", append(attrs, caller.logAttrs()...)...)
 		})
 	}
 }

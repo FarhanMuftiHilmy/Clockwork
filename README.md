@@ -8,6 +8,7 @@ Clockwork is a lightweight, self-hosted automation and task scheduling platform 
 
 - Runs **HTTP and shell tasks** on cron schedules in any timezone, or on demand.
 - **Retries** failures with backoff, survives crashes, and records every attempt with its output.
+- People **sign in with Google or GitHub** and see only their own applications, once you approve them.
 - Other services integrate as **applications** with their own API keys, isolated from each other and held to limits.
 - Sends **signed webhooks** for every run event, and lets **AI agents** manage tasks through an MCP server.
 - One Go binary with an embedded web UI, on PostgreSQL.
@@ -37,6 +38,7 @@ Open <http://localhost:8080> and sign in with your admin token.
 | [Tasks and schedules](docs/guide/tasks.md) | Runners, cron, timezones, misfires, secrets |
 | [Runs and retries](docs/guide/runs.md) | Statuses, retries, at-least-once delivery |
 | [Applications and API keys](docs/guide/applications.md) | Integrating another service |
+| [Users and sign-in](docs/guide/users.md) | Letting other people in with Google or GitHub |
 | [Webhooks](docs/guide/webhooks.md) | Events, signatures, retries |
 | [AI agents (MCP)](docs/guide/mcp.md) | `clockwork-mcp` setup and tools |
 | [Security](docs/guide/security.md) | What Clockwork protects against, and what it doesn't |

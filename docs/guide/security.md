@@ -8,9 +8,25 @@ To report a vulnerability, follow the [security policy](https://github.com/farha
 
 ## Tokens
 
-Every API call requires a token. The admin token has full access: treat it like a root password. Application API keys only reach their own application, and are stored as SHA-256 hashes.
+Every API call requires a token, or the session of a [signed-in user](#users-and-sessions). The admin token has full access: treat it like a root password. Application API keys only reach their own application, and are stored as SHA-256 hashes.
 
 Compose binds the port to `127.0.0.1`. Put a TLS-terminating reverse proxy in front before exposing Clockwork to a network.
+
+## Users and sessions
+
+People can [sign in with Google or GitHub](./users) once you configure a provider. Clockwork stores no passwords.
+
+- **No user is an operator.** Users can't approve accounts, create applications, run shell tasks or see the default application. Only the admin token can.
+- **New accounts wait for approval** by default. Until then they can do nothing but sign out or accept an invitation. At most 100 can wait at once, and requests expire after 30 days.
+- **An account is the provider's own identifier, never the email address.** The same address at Google and at GitHub makes two separate accounts, so nobody gets in by registering someone else's address elsewhere.
+- **Sign-ins** are bound to the browser that started them (state, PKCE and, for Google, a nonce and full ID token checks), and always end at `CLOCKWORK_UI_URL`. Provider tokens are used once and not stored.
+- **Sessions** are `HttpOnly`, `SameSite=Lax` cookies of 256 random bits, stored as SHA-256 hashes. They end after 7 days without use, and after 30 days in any case. Requests from other sites are refused.
+- **Access is read on every request**, so removing a member or disabling a user takes effect at once.
+- **Removing someone does not undo what they copied.** API keys, webhook endpoints and check-in URLs belong to the application and keep working: review them after removing a member.
+- **Invitation links** work once, for 7 days, and can be revoked. Whoever opens the link first can use it, so send it privately.
+- Request logs name the caller by ID (`user_id`, `application_id`), never by email address.
+
+Use `https` for `CLOCKWORK_UI_URL`. The server only accepts `http` for `localhost`.
 
 ## Check-in URLs
 
@@ -28,7 +44,7 @@ If AI providers or other hosts must reach Clockwork from the internet, expose **
 Shell tasks run arbitrary commands as the Clockwork process user, with access to anything that user can reach.
 
 - They are disabled unless `CLOCKWORK_ENABLE_SHELL=true`.
-- Only the default `app_clockwork` application can have them: an application can never own, trigger or reschedule a shell task, even one the admin creates. The executor checks this again before each run.
+- Only the default `app_clockwork` application, which has no members, can have them: any other application can never own, trigger or reschedule a shell task, even one the admin creates. The executor checks this again before each run.
 - When a command ends, its whole process group is killed.
 - The Docker image runs as an unprivileged user (uid 10001).
 
@@ -55,7 +71,7 @@ Applications are limited so one cannot exhaust the server: `CLOCKWORK_APP_MAX_TA
 
 ## Web UI
 
-The web UI is served with a strict Content-Security-Policy (same-origin scripts and styles only, no framing), which limits what any future injection bug could do with the admin token kept in the browser.
+The web UI is served with a strict Content-Security-Policy (same-origin scripts and styles only, no framing), which limits what any future injection bug could do with the admin token kept in the browser. A user's session cookie cannot be read by scripts at all.
 
 ## AI agents
 
@@ -63,6 +79,6 @@ The web UI is served with a strict Content-Security-Policy (same-origin scripts 
 
 ## Not handled by Clockwork
 
-- **Request rate limiting.** Apply it in your reverse proxy, for example on `POST /api/v1/tasks/{id}/run`.
+- **Request rate limiting.** Apply it in your reverse proxy, for example on `POST /api/v1/tasks/{id}/run` and `/api/v1/auth/`.
 - **`setsid`.** A shell command that detaches itself with `setsid` escapes the process-group cleanup. Shell tasks are admin-only.
 - **Masking by name.** Only secret-looking names are masked; see [Secrets](./tasks#secrets) for the rule. A secret under an unusual name, such as `X-Sig`, is returned as is.

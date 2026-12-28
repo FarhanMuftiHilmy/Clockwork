@@ -90,6 +90,7 @@ func TestNilMetricsRecordNothing(t *testing.T) {
 	m.BackgroundError("scheduler")
 	m.HTTPRequest("GET", "/api/v1/tasks", 200, time.Second)
 	m.CheckIn("success")
+	m.Login("google", "ok")
 }
 
 func TestEventMetricsMove(t *testing.T) {
@@ -113,6 +114,8 @@ func TestEventMetricsMove(t *testing.T) {
 	m.CheckIn("success")
 	m.CheckIn("success")
 	m.CheckIn("fail")
+	m.Login("google", "ok")
+	m.Login("github", "denied")
 	m.HTTPRequest("GET", "/api/v1/tasks/{id}", 404, 5*time.Millisecond)
 	done := m.WorkerBusy()
 	m.WorkerBusy()
@@ -136,6 +139,8 @@ func TestEventMetricsMove(t *testing.T) {
 	expect(t, f, "clockwork_background_errors_total", map[string]string{"loop": "dispatcher"}, 2)
 	expect(t, f, "clockwork_check_ins_total", map[string]string{"kind": "success"}, 2)
 	expect(t, f, "clockwork_check_ins_total", map[string]string{"kind": "fail"}, 1)
+	expect(t, f, "clockwork_logins_total", map[string]string{"provider": "google", "result": "ok"}, 1)
+	expect(t, f, "clockwork_logins_total", map[string]string{"provider": "github", "result": "denied"}, 1)
 	expect(t, f, "clockwork_http_requests_total", map[string]string{"method": "GET", "route": "/api/v1/tasks/{id}", "code": "404"}, 1)
 	expect(t, f, "clockwork_http_request_duration_seconds", map[string]string{"method": "GET", "route": "/api/v1/tasks/{id}"}, 1)
 	expect(t, f, "clockwork_executor_busy_workers", nil, 2)

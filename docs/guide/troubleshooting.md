@@ -18,7 +18,13 @@
 |---|---|
 | UI keeps asking for the token | The token changed on the server. Sign in again with the new value. |
 | The UI says "That is an application API key" | Sign in with the admin token. API keys are for applications calling the API. |
-| `403 application_disabled` | The application for that API key is disabled. Enable it under **Integrations**. |
+| `403 application_disabled` | The application for that API key is disabled. Enable it under **Integrations**. Members of a disabled application can only look at it. |
+| No Google or GitHub button | No provider is configured, or the server was not restarted after setting one. See [Users and sign-in](./users). |
+| Google or GitHub reports a redirect URI mismatch | The callback registered there must be exactly `<CLOCKWORK_UI_URL>/api/v1/auth/google/callback` or `…/github/callback`, including the scheme and port. |
+| "That sign-in took too long or was started in another browser" | A sign-in must finish within 10 minutes, in the browser that started it, and at the address in `CLOCKWORK_UI_URL`. Opening the UI at `127.0.0.1` when the setting says `localhost` also causes this. |
+| "The sign-in did not work" | The server log says why (`sign-in failed at the provider`). Often the client secret is wrong or the server cannot reach the provider. |
+| `403 account_pending` | The account waits for the operator's approval, under **Users**. |
+| `403 cross_origin` | A browser request with a session came from another address than `CLOCKWORK_UI_URL`. |
 
 ## Tasks and runs
 

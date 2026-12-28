@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/farhan-hilmy/clockwork/internal/metrics"
 	"github.com/farhan-hilmy/clockwork/internal/signin"
 	"github.com/farhan-hilmy/clockwork/internal/users"
 )
@@ -83,7 +84,8 @@ type attempt struct {
 
 type signInHandlers struct {
 	SignIn
-	auth *authenticator
+	auth    *authenticator
+	metrics *metrics.Metrics
 }
 
 func (h *signInHandlers) providers(w http.ResponseWriter, _ *http.Request) {
@@ -133,9 +135,14 @@ func (h *signInHandlers) start(w http.ResponseWriter, r *http.Request) {
 func (h *signInHandlers) callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	setCookie(w, h.cookieName(signInCookie), "", -1) // one try per attempt
-	to := h.UIURL + "/"
+	to, result := h.UIURL+"/", "ok"
 	if code := h.finish(w, r); code != "" {
 		to += "?signin_error=" + code
+		result = code
+	}
+	// Only configured names: anything else in the path would become a label.
+	if name := chi.URLParam(r, "provider"); h.Providers[name] != nil {
+		h.metrics.Login(name, result)
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }

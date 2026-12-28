@@ -19,7 +19,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080> and sign in with your admin token.
+Open <http://localhost:8080> and sign in with your admin token. To let other people in with Google or GitHub, see [Users and sign-in](./users).
 
 Compose binds the port to `127.0.0.1` only. To reach Clockwork from other machines, put a TLS-terminating reverse proxy in front of it.
 
