@@ -23,7 +23,7 @@ func newPostgresServer(t *testing.T) *httptest.Server {
 }
 
 // newPostgresServerWithLog is newPostgresServer with a chosen request logger.
-func newPostgresServerWithLog(t *testing.T, log *slog.Logger) *httptest.Server {
+func newPostgresServerWithLog(t *testing.T, log *slog.Logger, opts ...func(*Deps)) *httptest.Server {
 	t.Helper()
 	url := os.Getenv("CLOCKWORK_TEST_DATABASE_URL")
 	if url == "" {
@@ -41,7 +41,7 @@ func newPostgresServerWithLog(t *testing.T, log *slog.Logger) *httptest.Server {
 		DELETE FROM applications WHERE id <> 'app_clockwork'`); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewRouter(Deps{
+	d := Deps{
 		Tasks:      tasks.NewService(tasks.NewPostgresRepository(pool), tasks.Options{}),
 		Executions: executions.NewService(executions.NewPostgresRepository(pool), nil),
 		Apps:       apps.NewService(apps.NewPostgresRepository(pool), nil),
@@ -50,7 +50,11 @@ func newPostgresServerWithLog(t *testing.T, log *slog.Logger) *httptest.Server {
 		Users:      users.NewService(pool, users.Options{}),
 		DB:         pool, AdminToken: token,
 		Logger: log,
-	}))
+	}
+	for _, o := range opts {
+		o(&d)
+	}
+	srv := httptest.NewServer(NewRouter(d))
 	t.Cleanup(srv.Close)
 	return srv
 }

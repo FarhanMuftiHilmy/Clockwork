@@ -194,8 +194,8 @@ func principal(r *http.Request) Principal {
 // The session cookie. Browsers accept the __Host- prefix only on a Secure
 // cookie for the whole host, so no other site or subdomain can plant one.
 const (
-	sessionCookie         = "__Host-clockwork_session"
-	insecureSessionCookie = "clockwork_session" // plain http://localhost, for development
+	sessionCookie = "__Host-clockwork_session"
+	signInCookie  = "__Host-clockwork_signin"
 )
 
 // authenticator resolves the caller of a request.
@@ -294,8 +294,7 @@ func (a *authenticator) logout(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		http.SetCookie(w, &http.Cookie{Name: a.cookie, Path: "/", MaxAge: -1, HttpOnly: true,
-			Secure: a.cookie == sessionCookie, SameSite: http.SameSiteLaxMode})
+		setCookie(w, a.cookie, "", -1)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

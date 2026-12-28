@@ -35,6 +35,17 @@ Compose also reads `POSTGRES_PASSWORD` (required) and `CLOCKWORK_PORT` (the host
 | `CLOCKWORK_HTTP_DENY_PRIVATE` | `false` | Refuse every HTTP task whose target resolves to a loopback, link-local or private address. |
 | `CLOCKWORK_APP_HTTP_ALLOW_PRIVATE` | `false` | Let HTTP tasks owned by applications reach private addresses. Off by default: see [Security](./security). Cannot be combined with `CLOCKWORK_HTTP_DENY_PRIVATE=true`. |
 
+## Sign-in
+
+Lets people other than the operator [sign in](../reference/users-design) with Google or GitHub. Without a client ID, the admin token is the only way into the UI.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLOCKWORK_UI_URL` | empty | Where people open the web UI, such as `https://clockwork.example.com`: `https` (or `http` on `localhost`), without a path. Required with a client ID below. Unlike `CLOCKWORK_PUBLIC_URL`, it must reach the whole UI and API. |
+| `CLOCKWORK_GOOGLE_CLIENT_ID`, `CLOCKWORK_GOOGLE_CLIENT_SECRET` | empty | A Google OAuth client. Its redirect URI is `<CLOCKWORK_UI_URL>/api/v1/auth/google/callback`. |
+| `CLOCKWORK_GITHUB_CLIENT_ID`, `CLOCKWORK_GITHUB_CLIENT_SECRET` | empty | A GitHub OAuth app. Its callback URL is `<CLOCKWORK_UI_URL>/api/v1/auth/github/callback`. |
+| `CLOCKWORK_AUTH_SIGNUP` | `approval` | A new person without an invitation: `approval` (waits for the operator), `invite` (refused) or `open` (gets in at once). Don't use `open` on a public address. |
+
 ## Application limits
 
 These keep one [application](./applications) from exhausting the server. The operator's default application is exempt.

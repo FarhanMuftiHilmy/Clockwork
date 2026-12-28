@@ -36,6 +36,7 @@ type Deps struct {
 	Retention  time.Duration // how long finished history is kept; 0 = forever (shown to the admin in /meta)
 	Apps       *apps.Service
 	Users      *users.Service // nil: only bearer tokens are accepted
+	SignIn     SignIn         // how people sign in; no providers: they cannot
 	DB         Pinger
 	AdminToken string
 	WebDir     string // directory with the built UI; empty disables UI serving
@@ -74,17 +75,23 @@ func NewRouter(d Deps) http.Handler {
 	})
 	r.Method(http.MethodGet, "/metrics", metricsEndpoint(d.Metrics, d.MetricsToken))
 
-	auth := &authenticator{adminToken: []byte(d.AdminToken), apps: d.Apps, users: d.Users, cookie: sessionCookie,
-		csrf: http.NewCrossOriginProtection(), log: d.Logger}
+	auth := &authenticator{adminToken: []byte(d.AdminToken), apps: d.Apps, users: d.Users, cookie: d.SignIn.cookieName(sessionCookie),
+		csrf: d.SignIn.crossOrigin(), log: d.Logger}
+	sh := &signInHandlers{SignIn: d.SignIn, auth: auth}
 	h := &taskHandlers{svc: d.Tasks, log: d.Logger}
 	eh := &executionHandlers{svc: d.Executions, tasks: h}
 	ah := &applicationHandlers{svc: d.Apps, tasks: h}
 	wh := &webhookHandlers{svc: d.Webhooks, tasks: h}
 	mh := &monitorHandlers{svc: d.Monitors, tasks: h}
-	uh := &userHandlers{svc: d.Users, apps: d.Apps, tasks: h}
+	uh := &userHandlers{svc: d.Users, uiURL: d.SignIn.UIURL, apps: d.Apps, tasks: h}
 	r.Route("/api/v1", func(api chi.Router) {
 		// The API description is public: it holds no data, and tools fetch it without credentials.
 		api.Get("/openapi.json", serveOpenAPI)
+
+		// Signing in, before there is a credential.
+		api.Get("/auth/providers", sh.providers)
+		api.Post("/auth/{provider}/start", sh.start)
+		api.Get("/auth/{provider}/callback", sh.callback)
 
 		// Check-ins from monitored jobs. The secret token in the path is the credential.
 		for _, kind := range []string{monitors.KindSuccess, monitors.KindStart, monitors.KindFail} {
@@ -98,8 +105,9 @@ func NewRouter(d Deps) http.Handler {
 
 		api.Group(func(api chi.Router) {
 			api.Use(auth.middleware)
-			// A user waiting for approval can call these two and nothing else.
+			// A user waiting for approval can call these three and nothing else.
 			api.Post("/auth/logout", auth.logout)
+			api.Post("/invitations/accept", uh.acceptInvitation)
 			api.Get("/meta", func(w http.ResponseWriter, req *http.Request) {
 				p := principal(req)
 				shell := d.Tasks.ShellEnabled() && p.Admin // applications can never use shell
@@ -169,6 +177,9 @@ func NewRouter(d Deps) http.Handler {
 				api.Get("/applications/{id}/members", uh.members)
 				api.Patch("/applications/{id}/members/{userID}", uh.setRole)
 				api.Delete("/applications/{id}/members/{userID}", uh.removeMember)
+				api.Get("/applications/{id}/invitations", uh.appInvitations)
+				api.Post("/applications/{id}/invitations", uh.inviteToApp)
+				api.Delete("/applications/{id}/invitations/{invitationID}", uh.revokeAppInvitation)
 			})
 
 			api.Group(func(api chi.Router) {
@@ -181,6 +192,9 @@ func NewRouter(d Deps) http.Handler {
 				api.Post("/users/{id}/reject", uh.reject)
 				api.Patch("/users/{id}", uh.update)
 				api.Delete("/users/{id}", uh.delete)
+				api.Get("/invitations", uh.invitations)
+				api.Post("/invitations", uh.invite)
+				api.Delete("/invitations/{invitationID}", uh.revokeInvitation)
 			})
 		})
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) {

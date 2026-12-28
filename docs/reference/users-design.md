@@ -90,7 +90,7 @@ An owner can therefore bring in a colleague without giving them space of their o
 
 A user is `pending`, `active`, `rejected` or `disabled`. Only an `active` user can do anything.
 
-- A pending user can sign in, but `GET /meta` and signing out are all they can call; everything else answers `403 account_pending`. The UI shows a waiting page that checks `/meta` and continues once they are approved.
+- A pending user can sign in, but `GET /meta`, signing out and accepting an invitation are all they can call; everything else answers `403 account_pending`. The UI shows a waiting page that checks `/meta` and continues once they are approved.
 - **Approving** makes the user active and creates their personal application, in one transaction. Approving twice creates one application.
 - **Rejecting** deletes their sessions and keeps the account as `rejected`, so signing in again does not make a new request. The operator can still approve them later.
 - Accepting an invitation makes a pending user active. It does not reactivate a rejected or disabled one: an owner must not be able to overrule the operator.
@@ -103,6 +103,7 @@ A user is `pending`, `active`, `rejected` or `disabled`. Only an `active` user c
 - 256 random bits, shown once, stored as a SHA-256 hash, valid for 7 days, single use. It can be revoked while pending.
 - Accepting is one transaction: mark the invitation used only if it is still unused, create the user if needed, make a pending user active, add the membership. Two people opening the same link cannot both get in.
 - Accepting never lowers a role the user already has.
+- An owner's link works only while they are still an active owner. Otherwise someone about to be removed could keep a link and come back with it.
 - A forwarded link works for whoever opens it first. The members list shows who joined, and an owner can remove them.
 
 ### Sessions
@@ -280,7 +281,7 @@ An ID without its secret, or a provider without `CLOCKWORK_UI_URL`, stops the se
 
 - The route-by-role test covers every route in the OpenAPI document for: no credentials, API key, pending user, non-member, viewer, editor, owner and operator.
 - Sign-in tests against a fake provider: wrong state, wrong nonce, wrong audience, expired ID token, unverified email, and a new person without an invitation in each signup mode.
-- Approval: a pending user can reach nothing but `/meta` and sign-out; approving twice at once creates one application; a rejected user cannot ask again or get in through an owner's invitation; the cap on pending accounts holds.
+- Approval: a pending user can reach nothing but `/meta`, sign-out and accepting an invitation; approving twice at once creates one application; a rejected user cannot ask again or get in through an owner's invitation; the cap on pending accounts holds.
 - Two users with the same email from different providers stay separate.
 - Postgres tests: one invitation accepted twice at once admits one person; two owners demoting each other at once leave one owner; removing a member takes effect on the next request.
 - A cross-origin `POST` with a valid session cookie is refused, and a bad bearer token with a valid cookie answers 401.

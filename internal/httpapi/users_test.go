@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	newid "github.com/farhan-hilmy/clockwork/internal/ids"
+	"github.com/farhan-hilmy/clockwork/internal/signin"
 	"github.com/farhan-hilmy/clockwork/internal/store"
 	"github.com/farhan-hilmy/clockwork/internal/users"
 )
@@ -22,9 +25,9 @@ type people struct {
 	svc *users.Service
 }
 
-func newPeople(t *testing.T) people {
+func newPeople(t *testing.T, opts ...func(*Deps)) people {
 	t.Helper()
-	srv := newPostgresServer(t) // skips without a database
+	srv := newPostgresServerWithLog(t, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...) // skips without a database
 	db, err := store.Open(t.Context(), os.Getenv("CLOCKWORK_TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +84,8 @@ const (
 	appRead                // an application itself; not for API keys
 	manage                 // an application's keys and members; owners
 	operator               // the admin token only
+	person                 // any signed-in user, even an unapproved one
+	redirect               // answers a browser with a redirect; TestSignInOverHTTP covers it
 )
 
 type routeRule struct {
@@ -91,75 +96,85 @@ type routeRule struct {
 
 // routeRules states who may use every route. A route missing here fails the test.
 var routeRules = map[string]routeRule{
-	"GET /openapi.json":                          {access: public},
-	"GET /check-ins/{token}":                     {access: public},
-	"POST /check-ins/{token}":                    {access: public},
-	"GET /check-ins/{token}/start":               {access: public},
-	"POST /check-ins/{token}/start":              {access: public},
-	"GET /check-ins/{token}/fail":                {access: public},
-	"POST /check-ins/{token}/fail":               {access: public},
-	"GET /meta":                                  {access: anyone},
-	"POST /auth/logout":                          {access: anyone},
-	"GET /tasks":                                 {access: list},
-	"POST /tasks":                                {access: create, body: `{"application_id":"{app}","name":"new","runner":{"type":"http","config":{"url":"https://api.example.com"}}}`},
-	"GET /tasks/{id}":                            {access: read, path: "/tasks/{task}"},
-	"PATCH /tasks/{id}":                          {access: write, path: "/tasks/{task}", body: `{"description":"x"}`},
-	"DELETE /tasks/{id}":                         {access: write, path: "/tasks/{task}"},
-	"POST /tasks/{id}/enable":                    {access: write, path: "/tasks/{task}/enable"},
-	"POST /tasks/{id}/disable":                   {access: write, path: "/tasks/{task}/disable"},
-	"POST /tasks/{id}/run":                       {access: write, path: "/tasks/{task}/run"},
-	"GET /executions":                            {access: list},
-	"GET /executions/{id}":                       {access: read, path: "/executions/{execution}"},
-	"GET /stats":                                 {access: list},
-	"GET /webhooks":                              {access: list},
-	"POST /webhooks":                             {access: create, body: `{"application_id":"{app}","url":"https://hooks.example.com/new"}`},
-	"GET /webhooks/{id}":                         {access: read, path: "/webhooks/{webhook}"},
-	"PATCH /webhooks/{id}":                       {access: write, path: "/webhooks/{webhook}", body: `{"description":"x"}`},
-	"DELETE /webhooks/{id}":                      {access: write, path: "/webhooks/{webhook}"},
-	"POST /webhooks/{id}/rotate-secret":          {access: write, path: "/webhooks/{webhook}/rotate-secret"},
-	"POST /webhooks/{id}/test":                   {access: write, path: "/webhooks/{webhook}/test"},
-	"GET /webhooks/{id}/deliveries":              {access: read, path: "/webhooks/{webhook}/deliveries"},
-	"GET /webhooks/{id}/deliveries/{deliveryID}": {access: read, path: "/webhooks/{webhook}/deliveries/{delivery}"},
+	"GET /auth/providers":                                   {access: public},
+	"POST /auth/{provider}/start":                           {access: public, path: "/auth/google/start", body: `{}`},
+	"GET /auth/{provider}/callback":                         {access: redirect},
+	"POST /invitations/accept":                              {access: person, body: `{"token":"{invitetoken}"}`},
+	"GET /invitations":                                      {access: operator},
+	"POST /invitations":                                     {access: operator},
+	"DELETE /invitations/{invitationID}":                    {access: operator, path: "/invitations/{invitation}"},
+	"GET /applications/{id}/invitations":                    {access: manage, path: "/applications/{app}/invitations"},
+	"POST /applications/{id}/invitations":                   {access: manage, path: "/applications/{app}/invitations", body: `{"role":"viewer"}`},
+	"DELETE /applications/{id}/invitations/{invitationID}":  {access: manage, path: "/applications/{app}/invitations/{appinvitation}"},
+	"GET /openapi.json":                                     {access: public},
+	"GET /check-ins/{token}":                                {access: public},
+	"POST /check-ins/{token}":                               {access: public},
+	"GET /check-ins/{token}/start":                          {access: public},
+	"POST /check-ins/{token}/start":                         {access: public},
+	"GET /check-ins/{token}/fail":                           {access: public},
+	"POST /check-ins/{token}/fail":                          {access: public},
+	"GET /meta":                                             {access: anyone},
+	"POST /auth/logout":                                     {access: anyone},
+	"GET /tasks":                                            {access: list},
+	"POST /tasks":                                           {access: create, body: `{"application_id":"{app}","name":"new","runner":{"type":"http","config":{"url":"https://api.example.com"}}}`},
+	"GET /tasks/{id}":                                       {access: read, path: "/tasks/{task}"},
+	"PATCH /tasks/{id}":                                     {access: write, path: "/tasks/{task}", body: `{"description":"x"}`},
+	"DELETE /tasks/{id}":                                    {access: write, path: "/tasks/{task}"},
+	"POST /tasks/{id}/enable":                               {access: write, path: "/tasks/{task}/enable"},
+	"POST /tasks/{id}/disable":                              {access: write, path: "/tasks/{task}/disable"},
+	"POST /tasks/{id}/run":                                  {access: write, path: "/tasks/{task}/run"},
+	"GET /executions":                                       {access: list},
+	"GET /executions/{id}":                                  {access: read, path: "/executions/{execution}"},
+	"GET /stats":                                            {access: list},
+	"GET /webhooks":                                         {access: list},
+	"POST /webhooks":                                        {access: create, body: `{"application_id":"{app}","url":"https://hooks.example.com/new"}`},
+	"GET /webhooks/{id}":                                    {access: read, path: "/webhooks/{webhook}"},
+	"PATCH /webhooks/{id}":                                  {access: write, path: "/webhooks/{webhook}", body: `{"description":"x"}`},
+	"DELETE /webhooks/{id}":                                 {access: write, path: "/webhooks/{webhook}"},
+	"POST /webhooks/{id}/rotate-secret":                     {access: write, path: "/webhooks/{webhook}/rotate-secret"},
+	"POST /webhooks/{id}/test":                              {access: write, path: "/webhooks/{webhook}/test"},
+	"GET /webhooks/{id}/deliveries":                         {access: read, path: "/webhooks/{webhook}/deliveries"},
+	"GET /webhooks/{id}/deliveries/{deliveryID}":            {access: read, path: "/webhooks/{webhook}/deliveries/{delivery}"},
 	"POST /webhooks/{id}/deliveries/{deliveryID}/redeliver": {access: write, path: "/webhooks/{webhook}/deliveries/{delivery}/redeliver"},
-	"GET /monitors":                              {access: list},
-	"POST /monitors":                             {access: create, body: `{"application_id":"{app}","name":"new","interval_seconds":3600}`},
-	"GET /monitors/{id}":                         {access: read, path: "/monitors/{monitor}"},
-	"PATCH /monitors/{id}":                       {access: write, path: "/monitors/{monitor}", body: `{"name":"x"}`},
-	"DELETE /monitors/{id}":                      {access: write, path: "/monitors/{monitor}"},
-	"POST /monitors/{id}/rotate-token":           {access: write, path: "/monitors/{monitor}/rotate-token"},
-	"GET /monitors/{id}/check-ins":               {access: read, path: "/monitors/{monitor}/check-ins"},
-	"POST /monitors/{id}/check-ins":              {access: write, path: "/monitors/{monitor}/check-ins", body: `{"kind":"success"}`},
-	"GET /applications":                          {access: appList},
-	"POST /applications":                         {access: operator, body: `{"name":"{unique}"}`},
-	"GET /applications/{id}":                     {access: appRead, path: "/applications/{app}"},
-	"PATCH /applications/{id}":                   {access: operator, path: "/applications/{app}", body: `{"description":"x"}`},
-	"DELETE /applications/{id}":                  {access: operator, path: "/applications/{emptyapp}"},
-	"GET /applications/{id}/keys":                {access: manage, path: "/applications/{app}/keys"},
-	"POST /applications/{id}/keys":               {access: manage, path: "/applications/{app}/keys", body: `{"name":"new"}`},
-	"DELETE /applications/{id}/keys/{keyID}":     {access: manage, path: "/applications/{app}/keys/{sparekey}"},
-	"GET /applications/{id}/members":             {access: appRead, path: "/applications/{app}/members"},
-	"PATCH /applications/{id}/members/{userID}":  {access: manage, path: "/applications/{app}/members/{member}", body: `{"role":"viewer"}`},
-	"DELETE /applications/{id}/members/{userID}": {access: manage, path: "/applications/{app}/members/{member}"},
-	"GET /users":                                 {access: operator},
-	"PATCH /users/{id}":                          {access: operator, path: "/users/{member}", body: `{"enabled":false}`},
-	"DELETE /users/{id}":                         {access: operator, path: "/users/{member}"},
-	"POST /users/{id}/approve":                   {access: operator, path: "/users/{pending}/approve"},
-	"POST /users/{id}/reject":                    {access: operator, path: "/users/{pending}/reject"},
+	"GET /monitors":                                         {access: list},
+	"POST /monitors":                                        {access: create, body: `{"application_id":"{app}","name":"new","interval_seconds":3600}`},
+	"GET /monitors/{id}":                                    {access: read, path: "/monitors/{monitor}"},
+	"PATCH /monitors/{id}":                                  {access: write, path: "/monitors/{monitor}", body: `{"name":"x"}`},
+	"DELETE /monitors/{id}":                                 {access: write, path: "/monitors/{monitor}"},
+	"POST /monitors/{id}/rotate-token":                      {access: write, path: "/monitors/{monitor}/rotate-token"},
+	"GET /monitors/{id}/check-ins":                          {access: read, path: "/monitors/{monitor}/check-ins"},
+	"POST /monitors/{id}/check-ins":                         {access: write, path: "/monitors/{monitor}/check-ins", body: `{"kind":"success"}`},
+	"GET /applications":                                     {access: appList},
+	"POST /applications":                                    {access: operator, body: `{"name":"{unique}"}`},
+	"GET /applications/{id}":                                {access: appRead, path: "/applications/{app}"},
+	"PATCH /applications/{id}":                              {access: operator, path: "/applications/{app}", body: `{"description":"x"}`},
+	"DELETE /applications/{id}":                             {access: operator, path: "/applications/{emptyapp}"},
+	"GET /applications/{id}/keys":                           {access: manage, path: "/applications/{app}/keys"},
+	"POST /applications/{id}/keys":                          {access: manage, path: "/applications/{app}/keys", body: `{"name":"new"}`},
+	"DELETE /applications/{id}/keys/{keyID}":                {access: manage, path: "/applications/{app}/keys/{sparekey}"},
+	"GET /applications/{id}/members":                        {access: appRead, path: "/applications/{app}/members"},
+	"PATCH /applications/{id}/members/{userID}":             {access: manage, path: "/applications/{app}/members/{member}", body: `{"role":"viewer"}`},
+	"DELETE /applications/{id}/members/{userID}":            {access: manage, path: "/applications/{app}/members/{member}"},
+	"GET /users":                                            {access: operator},
+	"PATCH /users/{id}":                                     {access: operator, path: "/users/{member}", body: `{"enabled":false}`},
+	"DELETE /users/{id}":                                    {access: operator, path: "/users/{member}"},
+	"POST /users/{id}/approve":                              {access: operator, path: "/users/{pending}/approve"},
+	"POST /users/{id}/reject":                               {access: operator, path: "/users/{pending}/reject"},
 }
 
 const ok = 0 // any 2xx
 
 // want is the status each kind of caller gets from each kind of route.
 var want = map[string]map[access]int{
-	"nobody":      {public: ok, anyone: 401, list: 401, create: 401, read: 401, write: 401, appList: 401, appRead: 401, manage: 401, operator: 401},
-	"pending":     {public: ok, anyone: ok, list: 403, create: 403, read: 403, write: 403, appList: 403, appRead: 403, manage: 403, operator: 403},
-	"stranger":    {public: ok, anyone: ok, list: 404, create: 404, read: 404, write: 404, appList: ok, appRead: 404, manage: 404, operator: 403},
-	"viewer":      {public: ok, anyone: ok, list: ok, create: 403, read: ok, write: 403, appList: ok, appRead: ok, manage: 403, operator: 403},
-	"editor":      {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: 403, operator: 403},
-	"owner":       {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: ok, operator: 403},
-	"api key":     {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: 403, appRead: 403, manage: 403, operator: 403},
-	"another key": {public: ok, anyone: ok, list: ok, create: 422, read: 404, write: 404, appList: 403, appRead: 403, manage: 403, operator: 403},
-	"operator":    {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: ok, operator: ok},
+	"nobody":      {public: ok, anyone: 401, list: 401, create: 401, read: 401, write: 401, appList: 401, appRead: 401, manage: 401, operator: 401, person: 401},
+	"pending":     {public: ok, anyone: ok, list: 403, create: 403, read: 403, write: 403, appList: 403, appRead: 403, manage: 403, operator: 403, person: ok},
+	"stranger":    {public: ok, anyone: ok, list: 404, create: 404, read: 404, write: 404, appList: ok, appRead: 404, manage: 404, operator: 403, person: ok},
+	"viewer":      {public: ok, anyone: ok, list: ok, create: 403, read: ok, write: 403, appList: ok, appRead: ok, manage: 403, operator: 403, person: ok},
+	"editor":      {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: 403, operator: 403, person: ok},
+	"owner":       {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: ok, operator: 403, person: ok},
+	"api key":     {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: 403, appRead: 403, manage: 403, operator: 403, person: 403},
+	"another key": {public: ok, anyone: ok, list: ok, create: 422, read: 404, write: 404, appList: 403, appRead: 403, manage: 403, operator: 403, person: 403},
+	"operator":    {public: ok, anyone: ok, list: ok, create: ok, read: ok, write: ok, appList: ok, appRead: ok, manage: ok, operator: ok, person: 403},
 }
 
 // seed creates an application with one of everything, and its members.
@@ -190,6 +205,11 @@ func (p people) seed(t *testing.T, members map[string]string) (vars map[string]s
 		"member":   p.user(t, users.Active),
 		"pending":  p.user(t, users.Pending)}
 	p.join(t, app, vars["member"], users.Editor)
+	vars["invitation"] = id("/invitations", "")
+	inv := post("/applications/"+app+"/invitations", `{"role":"viewer"}`, "token")
+	vars["appinvitation"], vars["invitetoken"] = inv["id"].(string), inv["token"].(string)
+	// The user waiting for approval may have accepted the last invitation.
+	p.exec(t, `UPDATE users SET status = 'pending' WHERE id = $1`, members["pending"])
 	vars["execution"] = id("/tasks/"+vars["task"]+"/run", "")
 	vars["delivery"] = id("/webhooks/"+vars["webhook"]+"/test", "")
 	m := post("/monitors", `{"application_id":"`+app+`","name":"m","interval_seconds":3600}`, "token")
@@ -199,7 +219,9 @@ func (p people) seed(t *testing.T, members map[string]string) (vars map[string]s
 
 // Every documented route, called by every kind of caller.
 func TestEveryRouteForEveryCaller(t *testing.T) {
-	p := newPeople(t)
+	p := newPeople(t, func(d *Deps) {
+		d.SignIn = SignIn{UIURL: "https://clockwork.example.com", Providers: map[string]signin.Provider{"google": &stubProvider{}}}
+	})
 	var spec struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
 	}
@@ -230,6 +252,9 @@ func TestEveryRouteForEveryCaller(t *testing.T) {
 		rule, stated := routeRules[route]
 		if !stated {
 			t.Errorf("%s: say who may use it in routeRules", route)
+			continue
+		}
+		if rule.access == redirect {
 			continue
 		}
 		method, path, _ := strings.Cut(route, " ")
@@ -407,4 +432,13 @@ func TestMembersOverHTTP(t *testing.T) {
 	if code, _, _ := req(t, p.srv, "GET", "/api/v1/users?status=odd", "", token, nil); code != 400 {
 		t.Errorf("list with a bad status: %d", code)
 	}
+}
+
+func (p people) count(t *testing.T, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := p.db.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

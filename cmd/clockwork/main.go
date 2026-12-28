@@ -26,6 +26,7 @@ import (
 	"github.com/farhan-hilmy/clockwork/internal/retention"
 	"github.com/farhan-hilmy/clockwork/internal/runners"
 	"github.com/farhan-hilmy/clockwork/internal/scheduler"
+	"github.com/farhan-hilmy/clockwork/internal/signin"
 	"github.com/farhan-hilmy/clockwork/internal/store"
 	"github.com/farhan-hilmy/clockwork/internal/tasks"
 	"github.com/farhan-hilmy/clockwork/internal/users"
@@ -152,6 +153,7 @@ func run() error {
 			Retention:    cfg.Retention,
 			Apps:         apps.NewService(apps.NewPostgresRepository(pool), nil),
 			Users:        userSvc,
+			SignIn:       signIn(cfg, logger),
 			DB:           pool,
 			AdminToken:   cfg.AdminToken,
 			WebDir:       cfg.WebDir,
@@ -188,6 +190,24 @@ func run() error {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 	return nil
+}
+
+// signIn sets up the providers people can sign in with.
+func signIn(cfg config.Config, logger *slog.Logger) httpapi.SignIn {
+	s := httpapi.SignIn{UIURL: cfg.UIURL, Signup: users.Signup(cfg.AuthSignup), Providers: map[string]signin.Provider{}}
+	if cfg.GoogleClientID != "" {
+		s.Providers[signin.GoogleName] = signin.NewGoogle(cfg.GoogleClientID, cfg.GoogleClientSecret, s.CallbackURL(signin.GoogleName))
+	}
+	if cfg.GitHubClientID != "" {
+		s.Providers[signin.GitHubName] = signin.NewGitHub(cfg.GitHubClientID, cfg.GitHubClientSecret, s.CallbackURL(signin.GitHubName))
+	}
+	if len(s.Providers) > 0 {
+		logger.Info("people can sign in to the web UI", "providers", s.Names(), "signup", cfg.AuthSignup, "ui_url", cfg.UIURL)
+		if s.Signup == users.SignupOpen {
+			logger.Warn("signup is OPEN: anyone with an account at a provider gets an application of their own (CLOCKWORK_AUTH_SIGNUP=open)")
+		}
+	}
+	return s
 }
 
 // checkClock compares this host's clock with the database's. Several instances

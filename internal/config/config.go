@@ -51,6 +51,16 @@ type Config struct {
 	// PublicURL is the address jobs outside this network reach Clockwork at,
 	// such as https://clockwork.example.com. Used to show full check-in URLs.
 	PublicURL string
+
+	// UIURL is where people open the web UI. It is separate from PublicURL, which
+	// may expose only the check-in path. Required to sign in with a provider.
+	UIURL              string
+	GoogleClientID     string
+	GoogleClientSecret string
+	GitHubClientID     string
+	GitHubClientSecret string
+	// AuthSignup is what happens to a new person without an invitation: approval, invite or open.
+	AuthSignup string
 }
 
 // Load reads configuration using getenv (os.Getenv in production) and validates it.
@@ -73,6 +83,8 @@ func Load(getenv func(string) string) (Config, error) {
 		MetricsToken: get("CLOCKWORK_METRICS_TOKEN", ""),
 		WebDir:       get("CLOCKWORK_WEB_DIR", ""),
 		PublicURL:    strings.TrimRight(get("CLOCKWORK_PUBLIC_URL", ""), "/"),
+		UIURL:        strings.TrimRight(get("CLOCKWORK_UI_URL", ""), "/"),
+		AuthSignup:   strings.ToLower(get("CLOCKWORK_AUTH_SIGNUP", "approval")),
 		LogFormat:    strings.ToLower(get("CLOCKWORK_LOG_FORMAT", "json")),
 	}
 
@@ -141,6 +153,9 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Errorf("CLOCKWORK_PUBLIC_URL must be an absolute http or https URL such as https://clockwork.example.com, got %q", cfg.PublicURL))
 		}
 	}
+	cfg.GoogleClientID, cfg.GoogleClientSecret = get("CLOCKWORK_GOOGLE_CLIENT_ID", ""), get("CLOCKWORK_GOOGLE_CLIENT_SECRET", "")
+	cfg.GitHubClientID, cfg.GitHubClientSecret = get("CLOCKWORK_GITHUB_CLIENT_ID", ""), get("CLOCKWORK_GITHUB_CLIENT_SECRET", "")
+	errs = append(errs, checkSignIn(cfg)...)
 	cfg.AppMaxTimeout = duration(get, "CLOCKWORK_APP_MAX_TIMEOUT", "5m", time.Second, 24*time.Hour, &errs)
 
 	if cfg.Retention, err = ParseRetention(get("CLOCKWORK_RETENTION", "")); err != nil {
@@ -148,6 +163,40 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	return cfg, errors.Join(errs...)
+}
+
+// SignInEnabled reports whether people can sign in with a provider.
+func (c Config) SignInEnabled() bool { return c.GoogleClientID != "" || c.GitHubClientID != "" }
+
+func checkSignIn(cfg Config) (errs []error) {
+	for _, p := range []struct{ name, id, secret string }{
+		{"GOOGLE", cfg.GoogleClientID, cfg.GoogleClientSecret}, {"GITHUB", cfg.GitHubClientID, cfg.GitHubClientSecret},
+	} {
+		if (p.id == "") != (p.secret == "") {
+			errs = append(errs, fmt.Errorf("CLOCKWORK_%[1]s_CLIENT_ID and CLOCKWORK_%[1]s_CLIENT_SECRET must be set together", p.name))
+		}
+	}
+	switch cfg.AuthSignup {
+	case "approval", "invite", "open":
+	default:
+		errs = append(errs, fmt.Errorf("CLOCKWORK_AUTH_SIGNUP must be approval, invite or open, got %q", cfg.AuthSignup))
+	}
+	if cfg.UIURL == "" {
+		if cfg.SignInEnabled() {
+			errs = append(errs, errors.New("CLOCKWORK_UI_URL is required to sign in with Google or GitHub"))
+		}
+		return errs
+	}
+	u, err := url.Parse(cfg.UIURL)
+	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return append(errs, fmt.Errorf("CLOCKWORK_UI_URL must be an origin such as https://clockwork.example.com, without a path, got %q", cfg.UIURL))
+	}
+	// A session cookie sent over plain http could be read on the way.
+	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		errs = append(errs, fmt.Errorf("CLOCKWORK_UI_URL must be https, except on localhost, got %q", cfg.UIURL))
+	}
+	return errs
 }
 
 func positiveInt(get func(string, string) string, key, def string, errs *[]error) int {
