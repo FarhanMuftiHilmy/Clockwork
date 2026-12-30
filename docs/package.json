@@ -1,0 +1,15 @@
+{
+  "name": "clockwork-docs",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "api": "node .vitepress/gen-api.mjs",
+    "dev": "npm run api && vitepress dev",
+    "build": "npm run api && vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

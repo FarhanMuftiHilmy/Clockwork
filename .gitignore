@@ -1,0 +1,21 @@
+.env
+
+# Go
+/bin/
+/clockwork
+*.exe
+*.test
+coverage.out
+
+# Frontend
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Local browser-automation artifacts
+.playwright-mcp/

@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: clockwork
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: clockwork
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clockwork -d clockwork"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  clockwork:
+    build:
+      context: .
+      args:
+        VERSION: ${CLOCKWORK_VERSION:-dev}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CLOCKWORK_DATABASE_URL: postgres://clockwork:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}@db:5432/clockwork?sslmode=disable
+      CLOCKWORK_ADMIN_TOKEN: ${CLOCKWORK_ADMIN_TOKEN:?Set CLOCKWORK_ADMIN_TOKEN in .env (see .env.example)}
+      CLOCKWORK_METRICS_TOKEN: ${CLOCKWORK_METRICS_TOKEN:-}
+      CLOCKWORK_ENABLE_SHELL: ${CLOCKWORK_ENABLE_SHELL:-false}
+      CLOCKWORK_LOG_FORMAT: ${CLOCKWORK_LOG_FORMAT:-json}
+      CLOCKWORK_LOG_LEVEL: ${CLOCKWORK_LOG_LEVEL:-info}
+      CLOCKWORK_WORKERS: ${CLOCKWORK_WORKERS:-4}
+      CLOCKWORK_SHUTDOWN_TIMEOUT: ${CLOCKWORK_SHUTDOWN_TIMEOUT:-30s}
+      CLOCKWORK_MISFIRE_GRACE: ${CLOCKWORK_MISFIRE_GRACE:-1m}
+      CLOCKWORK_HTTP_DENY_PRIVATE: ${CLOCKWORK_HTTP_DENY_PRIVATE:-false}
+      CLOCKWORK_APP_HTTP_ALLOW_PRIVATE: ${CLOCKWORK_APP_HTTP_ALLOW_PRIVATE:-false}
+      CLOCKWORK_RETENTION: ${CLOCKWORK_RETENTION:-off}
+      CLOCKWORK_APP_MAX_TASKS: ${CLOCKWORK_APP_MAX_TASKS:-500}
+      CLOCKWORK_APP_MAX_WEBHOOKS: ${CLOCKWORK_APP_MAX_WEBHOOKS:-20}
+      CLOCKWORK_APP_MAX_TIMEOUT: ${CLOCKWORK_APP_MAX_TIMEOUT:-5m}
+      CLOCKWORK_APP_MAX_RUNNING: ${CLOCKWORK_APP_MAX_RUNNING:-2}
+      CLOCKWORK_APP_MAX_MONITORS: ${CLOCKWORK_APP_MAX_MONITORS:-100}
+      CLOCKWORK_PUBLIC_URL: ${CLOCKWORK_PUBLIC_URL:-}
+      CLOCKWORK_UI_URL: ${CLOCKWORK_UI_URL:-}
+      CLOCKWORK_GOOGLE_CLIENT_ID: ${CLOCKWORK_GOOGLE_CLIENT_ID:-}
+      CLOCKWORK_GOOGLE_CLIENT_SECRET: ${CLOCKWORK_GOOGLE_CLIENT_SECRET:-}
+      CLOCKWORK_GITHUB_CLIENT_ID: ${CLOCKWORK_GITHUB_CLIENT_ID:-}
+      CLOCKWORK_GITHUB_CLIENT_SECRET: ${CLOCKWORK_GITHUB_CLIENT_SECRET:-}
+      CLOCKWORK_AUTH_SIGNUP: ${CLOCKWORK_AUTH_SIGNUP:-approval}
+    # Lets tasks and webhooks address services on the Docker host as host.docker.internal
+    # (built into Docker Desktop; needed on Linux).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # SIGTERM gives running executions CLOCKWORK_SHUTDOWN_TIMEOUT to finish; allow a little more.
+    stop_grace_period: 45s
+    ports:
+      # Bound to localhost only. Put a TLS reverse proxy in front before exposing it.
+      - "127.0.0.1:${CLOCKWORK_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
